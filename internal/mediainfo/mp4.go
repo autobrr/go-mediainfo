@@ -3,6 +3,7 @@ package mediainfo
 import (
 	"encoding/binary"
 	"io"
+	"strings"
 )
 
 const maxMoovSize = int64(16 << 20)
@@ -212,6 +213,7 @@ func readMP4BoxHeader(r io.ReaderAt, offset, fileSize int64) (boxSize int64, box
 
 // parseMoov parses movie timing, metadata, chapter, and track child boxes.
 func parseMoov(buf []byte) (MP4Info, bool) {
+	var writingApp strings.Builder
 	var offset int64
 	info := MP4Info{}
 	budget := embeddedAssetBudget{}
@@ -247,9 +249,7 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 					info.General = append(info.General, Field{Name: extra.Key, Value: extra.Val})
 				}
 			}
-			if app := parseMP4WritingApp(payload); app != "" {
-				info.General = append(info.General, Field{Name: "Writing application", Value: app})
-			}
+			parseMP4WritingApp(payload, &writingApp, &budget)
 			if desc := parseMP4Description(payload); desc != "" {
 				info.General = append(info.General, Field{Name: "Description", Value: desc})
 			}
@@ -258,7 +258,9 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 			}
 		}
 		if boxType == "meta" {
-			metadata := parseMP4Meta(sliceBox(buf, dataOffset, boxSize-headerSize), &budget)
+			payload := sliceBox(buf, dataOffset, boxSize-headerSize)
+			parseMP4MetaWritingApp(payload, &writingApp, &budget)
+			metadata := parseMP4Meta(payload, &budget)
 			info.metadata.merge(metadata)
 			for _, field := range metadata.fields {
 				info.General = setFieldValue(info.General, field.Name, field.Value)
@@ -273,6 +275,9 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 		offset += boxSize
 	}
 	markMP4ChapterTracks(info.Tracks)
+	if writingApp.Len() != 0 {
+		info.General = setFieldValue(info.General, "Writing application", writingApp.String())
+	}
 	if info.Container.HasDuration() || len(info.Tracks) > 0 {
 		return info, true
 	}

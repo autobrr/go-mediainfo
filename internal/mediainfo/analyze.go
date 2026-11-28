@@ -332,8 +332,6 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				_ = mdatCount
 			}
 			var generalFrameCount string
-			x264WritingLibrary, x264EncodingSettings := scanX264Info(file)
-			x264Applied := false
 			x264BitrateProcessed := false
 			for _, track := range parsed.Tracks {
 				builder := newCanonicalStreamBuilder(track.Kind)
@@ -782,16 +780,12 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				if track.Kind == StreamVideo && track.Format == "HEVC" {
 					applyMP4HEVCProbe(builder, probeMP4HEVC(file, track), track)
 				}
-				trackWritingLibrary := x264WritingLibrary
-				trackEncodingSettings := x264EncodingSettings
+				var trackEncoder encoderLibrary
+				var trackEncodingSettings string
 				if track.Kind == StreamVideo && track.Format == "AVC" {
 					probe := probeMP4AVC(file, track)
-					if probe.writingLibrary != "" {
-						trackWritingLibrary = probe.writingLibrary
-					}
-					if probe.settings != "" {
-						trackEncodingSettings = probe.settings
-					}
+					trackEncoder = avcEncoderLibrary(probe.writingLibrary)
+					trackEncodingSettings = probe.settings
 					if probe.timeCode != "" {
 						if strings.HasPrefix(track.HandlerName, "BAMTech ") && len(probe.timeCode) >= 3 {
 							probe.timeCode = probe.timeCode[:len(probe.timeCode)-3] + ";" + probe.timeCode[len(probe.timeCode)-2:]
@@ -833,27 +827,9 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 						mergeStructuredExtraNode(&extraNode, node)
 					}
 				}
-				if !x264Applied && track.Kind == StreamVideo && findField(fields, "Format") == "AVC" && (trackWritingLibrary != "" || trackEncodingSettings != "") {
-					if trackWritingLibrary != "" {
-						fields = appendFieldUnique(fields, Field{Name: "Writing library", Value: trackWritingLibrary})
-						encoded := trackWritingLibrary
-						if strings.HasPrefix(encoded, "x264 ") && !strings.HasPrefix(encoded, "x264 - ") {
-							encoded = "x264 - " + strings.TrimPrefix(encoded, "x264 ")
-						}
-						builder.Fill("Encoded_Library", encoded, "Writing library", trackWritingLibrary)
-						if name, version := splitEncodedLibrary(encoded); name != "" {
-							builder.Structured("Encoded_Library_Name", name)
-							builder.Structured("Encoded_Library_Version", version)
-						}
-						if trackEncodingSettings == "" && strings.Contains(trackWritingLibrary, "Encoder") {
-							trackFacts.Set("Encoded_Library_Name", trackWritingLibrary)
-						}
-					}
-					if trackEncodingSettings != "" {
-						fields = appendFieldUnique(fields, Field{Name: "Encoding settings", Value: trackEncodingSettings})
-						builder.Fill("Encoded_Library_Settings", trackEncodingSettings, "Encoding settings", trackEncodingSettings)
-					}
-					x264Applied = true
+				trackEncoder.fill(builder)
+				if trackEncodingSettings != "" {
+					builder.Fill("Encoded_Library_Settings", trackEncodingSettings, "Encoding settings", trackEncodingSettings)
 				}
 				// MPEG-4/QuickTime: when x264 settings provide a nominal bitrate that is close to the
 				// container-derived bitrate, prefer it (matches official MediaInfo output).
@@ -1132,17 +1108,7 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 				}
 			}
-			if rawWritingLibrary != "" {
-				if encoder := parsed.generalTags["ENCODER"]; strings.HasPrefix(encoder, "Lavf") && !strings.Contains(rawWritingLibrary, encoder) {
-					rawWritingLibrary += " / " + encoder
-					general.Fields = setFieldValue(general.Fields, "Writing library", rawWritingLibrary)
-				}
-				replaceCanonicalSeedFill(&general, "Encoded_Library", rawWritingLibrary, "Writing library", rawWritingLibrary)
-				if name, version, _ := splitWritingApplication(rawWritingLibrary); exposeWritingApplicationComponents(name, version) {
-					replaceCanonicalSeedFill(&general, "Encoded_Library_Name", name, "", "")
-					replaceCanonicalSeedFill(&general, "Encoded_Library_Version", version, "", "")
-				}
-			}
+			applyMatroskaGeneralEncoder(&general, rawWritingLibrary, parsed.scopedTags)
 			applyMatroskaGeneralTags(&general, parsed.scopedTags.general)
 			generalValues := map[string]string{"IsStreamable": "Yes"}
 			if info.DurationSeconds > 0 {
@@ -1857,7 +1823,7 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 						frameCount = value
 					}
 					if value, found := canonicalSeedValue(streams[i], "Encoded_Library"); found && generalWritingLibrary == "" {
-						generalWritingLibrary = strings.TrimPrefix(value, "encoded by ")
+						generalWritingLibrary = value
 					}
 				}
 				switch streams[i].Kind {
@@ -1893,6 +1859,11 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				generalFacts.SetSame("FrameCount", frameCount)
 			}
 			if generalWritingLibrary != "" {
+				// v26.10 curates this General value on DVD. The Video stream
+				// and v23.04 program-stream reports retain the user-data spelling.
+				if dvdParsing {
+					generalWritingLibrary = strings.TrimPrefix(generalWritingLibrary, "encoded by ")
+				}
 				general.Fields = appendFieldUnique(general.Fields, Field{Name: "Writing library", Value: generalWritingLibrary})
 				generalFacts.SetSame("Encoded_Library", generalWritingLibrary)
 			}
@@ -2129,6 +2100,10 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				omitCanonicalStreamOrder(&streams[i])
 				if streams[i].Kind == StreamVideo {
 					frameCount, _ = canonicalSeedValue(streams[i], "FrameCount")
+					for _, key := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version"} {
+						value, _ := canonicalSeedValue(streams[i], key)
+						generalFacts.SetSame(key, value)
+					}
 				}
 			}
 			if frameCount != "" {
@@ -2978,10 +2953,6 @@ func applyX264Values(streams []Stream, writingLib, encoding string, opts x264Inf
 						replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Version", version, "", "")
 					}
 				}
-			}
-			// Some encoders (non-x264) expect Encoded_Library_Name to mirror the full string.
-			if encoding == "" && strings.Contains(writingLib, "Encoder") {
-				replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Name", writingLib, "", "")
 			}
 		}
 		if encoding != "" {

@@ -521,68 +521,30 @@ func canonicalOggAudioStream(stream *oggLogicalStream, duration float64, multipl
 }
 
 func fillOggLibrary(store *fieldStore, ref streamRef, format, vendor string) {
-	vendor = strings.TrimSpace(vendor)
-	if vendor == "" {
-		return
-	}
-	store.Fill(ref, "Encoded_Library", vendor, fillReplace)
-	name, version, date := splitOggLibrary(format, vendor)
-	if name != "" {
-		store.Fill(ref, "Encoded_Library_Name", name, fillReplace)
-	}
-	if version != "" {
-		store.Fill(ref, "Encoded_Library_Version", version, fillReplace)
-	}
-	if date != "" {
-		store.Fill(ref, "Encoded_Library_Date", date, fillReplace)
-	}
-}
-
-func splitOggLibrary(format, vendor string) (name, version, date string) {
-	parts := strings.Fields(vendor)
-	dateIndex := -1
-	for index, part := range parts {
-		if len(part) == 8 && isAllDigits(part) {
-			date = part[:4] + "-" + part[4:6] + "-" + part[6:]
-			dateIndex = index
-			break
-		}
-	}
+	var library encoderLibrary
 	switch format {
-	case "Theora":
-		name = "libTheora"
-		if dateIndex >= 0 && dateIndex+3 < len(parts) {
-			version = strings.Join(parts[dateIndex+1:dateIndex+4], ".")
-		}
 	case "Vorbis":
-		name = "libVorbis"
-		switch {
-		case strings.Contains(vendor, "20020717"):
-			version = "1.0"
-		case strings.Contains(vendor, "20070622"):
-			version = "1.2"
-		}
+		library = vorbisEncoderLibrary(vendor, StreamAudio)
+	case "Theora":
+		library = vorbisEncoderLibrary(vendor, StreamVideo)
 	case "Opus":
+		library.raw = strings.TrimSpace(vendor)
 		if strings.Contains(strings.ToLower(vendor), "opus") {
-			name = "libopus"
+			library.name = "libopus"
 		}
 	}
-	return name, version, date
-}
-
-func formatOggLibraryDisplay(format, vendor string) string {
-	name, version, date := splitOggLibrary(format, strings.TrimSpace(vendor))
-	if name == "" {
-		return strings.TrimSpace(vendor)
+	if library.raw != "" {
+		store.Fill(ref, "Encoded_Library", library.raw, fillReplace)
 	}
-	value := name
-	if version != "" {
-		value += " " + version
+	if library.name != "" {
+		store.Fill(ref, "Encoded_Library_Name", library.name, fillReplace)
 	}
-	if date != "" {
-		value += " (" + date + ")"
+	if library.version != "" {
+		store.Fill(ref, "Encoded_Library_Version", library.version, fillReplace)
 	}
-	return value
+	if library.date != "" {
+		store.Fill(ref, "Encoded_Library_Date", library.date, fillReplace)
+	}
 }
 
 func oggGeneralMetadata(logical map[uint32]*oggLogicalStream, order []uint32) ([]Field, *canonicalStructuredFacts, *structuredNode) {

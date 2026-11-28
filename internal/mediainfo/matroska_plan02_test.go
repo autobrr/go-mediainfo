@@ -63,6 +63,16 @@ func TestMatroskaSelectorEncoderScope(t *testing.T) {
 			}
 		}
 	}
+	for _, targets := range [][]byte{
+		{0x63, 0xC5, 0x83, 0x2A}, // A truncated TrackUID.
+		{0x63, 0xC5, 0x80},       // An empty TrackUID.
+	} {
+		body := append(buildMatroskaElement(mkvIDTagTargets, targets), buildMatroskaSimpleTag("ENCODER", "broken selector")...)
+		_, _, _, _, _, scoped := parseMatroskaTags(buildMatroskaElement(mkvIDTag, body), "", "")
+		if scoped.general.get("Encoded_Library") != "" || scoped.untargetedEncoders.get("Encoded_Library") != "" || len(scoped.tracks) != 0 {
+			t.Errorf("malformed selector exposed an encoder: %x", targets)
+		}
+	}
 }
 
 func TestMatroskaDateNormalization(t *testing.T) {

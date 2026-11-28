@@ -11,7 +11,6 @@ import (
 // needed to build one FLAC stream without legacy JSON or display recovery.
 type matroskaFLACCanonicalFacts struct {
 	codecID                string
-	codecName              string
 	trackName              string
 	languageCode           string
 	displayLanguage        string
@@ -113,13 +112,6 @@ func matroskaFLACCanonicalSeed(facts matroskaFLACCanonicalFacts) []fieldEntry {
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		if facts.encoder == "" {
-			builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-		} else {
-			builder.Text("Writing library", facts.codecName)
-		}
-	}
 	fillFLACEncodedLibrary(builder, facts.encoder)
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)

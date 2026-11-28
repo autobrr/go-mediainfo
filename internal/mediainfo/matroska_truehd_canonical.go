@@ -11,7 +11,6 @@ import (
 // one TrueHD stream before a bounded major-sync probe refines it.
 type matroskaTrueHDCanonicalFacts struct {
 	codecID         string
-	codecName       string
 	trackName       string
 	languageCode    string
 	displayLanguage string
@@ -85,9 +84,6 @@ func matroskaTrueHDCanonicalSeed(facts matroskaTrueHDCanonicalFacts) []fieldEntr
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}

@@ -3,27 +3,97 @@ package mediainfo
 import (
 	"encoding/binary"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
-func parseMP4WritingApp(udta []byte) string {
-	meta, ok := findMP4Box(udta, "meta")
-	if !ok || len(meta) <= 4 {
+func parseMP4WritingApp(udta []byte, app *strings.Builder, budget *embeddedAssetBudget) {
+	for off := int64(0); off+8 <= int64(len(udta)); {
+		size, typ, header := readMP4BoxHeaderFrom(udta, off)
+		if size <= 0 {
+			break
+		}
+		payload := sliceBox(udta, off+header, size-header)
+		switch typ {
+		case "\xa9swr", "\xa9too":
+			if app.Len() == 0 {
+				if value := parseQuickTimeSoftwareText(payload); value != "" && budget.reserveString(uint64(len(value)), embeddedAssetMaxStringBytes) == embeddedAssetAccepted {
+					app.WriteString(value)
+				}
+			}
+		case "meta":
+			parseMP4MetaWritingApp(payload, app, budget)
+		}
+		off += size
+	}
+}
+
+func parseMP4MetaWritingApp(payload []byte, app *strings.Builder, budget *embeddedAssetBudget) {
+	children := mp4MetaChildren(payload)
+	if handler, ok := findMP4Box(children, "hdlr"); ok && (len(handler) < 12 || string(handler[8:12]) != "mdir") {
+		return
+	}
+	ilst, _ := findMP4Box(children, "ilst")
+	for pos := int64(0); pos+8 <= int64(len(ilst)); {
+		n, tag, h := readMP4BoxHeaderFrom(ilst, pos)
+		if n <= 0 {
+			break
+		}
+		if tag == "\xa9swr" || tag == "\xa9too" {
+			item := sliceBox(ilst, pos+h, n-h)
+			if data, ok := findMP4Box(item, "data"); ok && len(data) > 8 && int64(len(data)-8) <= embeddedAssetMaxStringBytes {
+				kind := binary.BigEndian.Uint32(data[:4])
+				if kind == 0 || kind == 1 || kind == 3 {
+					value := decodeQuickTimeSoftwareText(data[8:])
+					if value != "" && value != app.String() && budget.reserveString(uint64(len(value)), embeddedAssetMaxStringBytes) == embeddedAssetAccepted {
+						if app.Len() != 0 {
+							app.WriteString(" / ")
+						}
+						app.WriteString(value)
+					}
+				}
+			}
+		}
+		pos += n
+	}
+}
+
+func parseQuickTimeSoftwareText(payload []byte) string {
+	if len(payload) < 4 {
 		return ""
 	}
-	meta = mp4MetaChildren(meta)
-	ilst, ok := findMP4Box(meta, "ilst")
-	if !ok {
+	size := uint64(binary.BigEndian.Uint32(payload))
+	if size == 0 || size > uint64(len(payload)-4) {
+		size = uint64(binary.BigEndian.Uint16(payload))
+	}
+	if size == 0 || size > uint64(len(payload)-4) || size > uint64(embeddedAssetMaxStringBytes) {
 		return ""
 	}
-	tool, ok := findMP4Box(ilst, "\xa9too")
-	if !ok {
-		return ""
+	return decodeQuickTimeSoftwareText(payload[4 : 4+size])
+}
+
+func decodeQuickTimeSoftwareText(data []byte) string {
+	value := string(data)
+	if len(data) >= 2 && len(data)%2 == 0 && (binary.BigEndian.Uint16(data) == 0xFEFF || data[0] == 0) {
+		words := make([]uint16, len(data)/2)
+		for i := range words {
+			words[i] = binary.BigEndian.Uint16(data[i*2:])
+		}
+		value = strings.TrimPrefix(string(utf16.Decode(words)), "\uFEFF")
+	} else if !utf8.Valid(data) {
+		runes := make([]rune, len(data))
+		for i, b := range data {
+			runes[i] = rune(b)
+		}
+		value = string(runes)
 	}
-	data, ok := findMP4Box(tool, "data")
-	if !ok || len(data) <= 8 {
-		return ""
+	value = strings.TrimRight(value, "\x00")
+	for _, r := range value {
+		if r < ' ' && r != '\r' && r != '\n' && r != '\t' {
+			return ""
+		}
 	}
-	return string(data[8:])
+	return sanitizeMatroskaTagValue(value)
 }
 
 func parseMP4Description(udta []byte) string {

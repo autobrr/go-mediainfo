@@ -133,7 +133,7 @@ type tsStream struct {
 	audioBuffer          []byte
 	audioStarted         bool
 	videoStarted         bool
-	writingLibrary       string
+	encoder              encoderLibrary
 	encoding             string
 	// MPEG-2 GA94 caption user data is reordered by temporal_reference in MediaInfoLib before
 	// feeding the DTVCC/XDS parsers. We keep a small per-GOP buffer for XDS only.
@@ -2826,8 +2826,11 @@ func parseMPEGTSWithPacketSize(file io.ReadSeeker, size int64, packetSize int64,
 			fields = append(fields, Field{Name: "Codec ID", Value: formatTSCodecID(st.streamType)})
 		}
 		if st.kind == StreamVideo {
-			if st.writingLibrary != "" {
-				fields = append(fields, Field{Name: "Writing library", Value: st.writingLibrary})
+			if st.format == "MPEG Video" {
+				st.encoder = st.mpeg2Info.encoderLibrary()
+			}
+			if st.encoder.raw != "" {
+				fields = append(fields, Field{Name: "Writing library", Value: st.encoder.display("")})
 			}
 			if st.encoding != "" {
 				fields = append(fields, Field{Name: "Encoding settings", Value: st.encoding})
@@ -3653,10 +3656,12 @@ func processPES(entry *tsStream) {
 		if entry.hevcHDR.timeCode == "" && hdr.timeCode != "" {
 			entry.hevcHDR.timeCode = hdr.timeCode
 		}
-		if entry.writingLibrary == "" && hdr.x265Library != "" {
-			entry.writingLibrary = hdr.x265Library
-		}
-		if entry.encoding == "" && hdr.x265Settings != "" {
+		if library := hevcEncoderLibrary(hdr); library.raw != "" && (entry.encoder.raw == "" || hdr.x265Seen && entry.encoder.name != "x265") {
+			entry.encoder = library
+			if hdr.x265Settings != "" {
+				entry.encoding = hdr.x265Settings
+			}
+		} else if library.raw == entry.encoder.raw && entry.encoding == "" {
 			entry.encoding = hdr.x265Settings
 		}
 
@@ -3756,13 +3761,10 @@ func processPES(entry *tsStream) {
 			}
 		}
 	}
-	if entry.kind == StreamVideo && (entry.writingLibrary == "" || entry.encoding == "") && len(entry.pesData) > 0 {
-		writingLib, encoding := findX264Info(entry.pesData)
-		if entry.format == "AVC" {
-			writingLib, encoding = findX264InfoAnnexB(entry.pesData)
-		}
-		if writingLib != "" && entry.writingLibrary == "" {
-			entry.writingLibrary = writingLib
+	if entry.kind == StreamVideo && entry.format == "AVC" && (entry.encoder.raw == "" || entry.encoding == "") && len(entry.pesData) > 0 {
+		writingLib, encoding := findX264InfoAnnexB(entry.pesData)
+		if writingLib != "" && entry.encoder.raw == "" {
+			entry.encoder = avcEncoderLibrary(writingLib)
 		}
 		if encoding != "" && entry.encoding == "" {
 			entry.encoding = encoding

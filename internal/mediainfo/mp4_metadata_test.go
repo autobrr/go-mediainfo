@@ -403,6 +403,7 @@ func TestMP4VendorIncludesAllHandlers(t *testing.T) {
 		{"conflicting data handler", "niko", "appl", "", ""},
 		{"unsupported track conflict", "appl", "", "niko", ""},
 		{"unsupported track vendor", "", "", "niko", "Nikon"},
+		{"unknown vendor", "qdss", "", "", "qdss"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := func(kind, vendor string) []byte {
@@ -441,6 +442,44 @@ func TestMP4VendorIncludesAllHandlers(t *testing.T) {
 				t.Errorf("unsupported track escaped: %d streams", len(report.Streams))
 			}
 		})
+	}
+}
+
+func TestMP4SoftwareAtomsFollowTraversal(t *testing.T) {
+	legacyText := []byte("Caf\xe9")
+	legacy := binary.BigEndian.AppendUint16(nil, uint16(len(legacyText)))
+	legacy = append(legacy, 0, 0)
+	legacy = append(legacy, legacyText...)
+	apple := mp4MetaForTest("mdir", nil, mp4MetaItemForTest("\xa9too", 1, []byte("iTunes")), true)
+	for _, legacyFirst := range []bool{false, true} {
+		var udta, movie, file bytes.Buffer
+		want := "iTunes"
+		if legacyFirst {
+			writeMP4Box(&udta, "\xa9swr", legacy)
+			want = "Café / iTunes"
+		}
+		writeMP4Box(&udta, "meta", apple)
+		if !legacyFirst {
+			writeMP4Box(&udta, "\xa9swr", legacy)
+		}
+		writeMP4Box(&movie, "udta", udta.Bytes())
+		mvhd := make([]byte, 20)
+		binary.BigEndian.PutUint32(mvhd[12:16], 1000)
+		binary.BigEndian.PutUint32(mvhd[16:20], 1000)
+		writeMP4Box(&movie, "mvhd", mvhd)
+		writeMP4Box(&file, "ftyp", []byte("qt  "))
+		writeMP4Box(&file, "moov", movie.Bytes())
+		path := filepath.Join(t.TempDir(), "software.mov")
+		if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := canonicalSeedValue(report.General, "Encoded_Application"); got != want {
+			t.Errorf("legacy first %v: Writing application = %q, want %q", legacyFirst, got, want)
+		}
 	}
 }
 

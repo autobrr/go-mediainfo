@@ -17,7 +17,7 @@ func TestFindX264InfoAnnexBUsesSEIPayloadBoundary(t *testing.T) {
 	nal = append(nal, 0x80, 0, 0, 1, 0x65, 0xFF)
 
 	library, settings := findX264InfoAnnexB(nal)
-	if library != "x264 core 164 r3108" {
+	if library != "x264 - core 164 r3108" {
 		t.Fatalf("library=%q", library)
 	}
 	if settings != "cabac=1 / trellis=2" {
@@ -61,7 +61,7 @@ func TestFindLastX264InfoLengthPrefixedValidatesNALType(t *testing.T) {
 
 	sample := append(frame(sei("35.0")), frame(sei("16.0"))...)
 	library, settings := findLastX264InfoLengthPrefixed(sample, 4)
-	if library != "x264 core 164 r3108" || settings != "cabac=1 / crf=16.0" {
+	if library != "x264 - core 164 r3108" || settings != "cabac=1 / crf=16.0" {
 		t.Fatalf("valid SEI = library %q settings %q", library, settings)
 	}
 
@@ -91,11 +91,17 @@ func TestFindX264InfoSEIPayloadRejectsUnknownUUIDAndEmbeddedNull(t *testing.T) {
 }
 
 func TestFindX264InfoSEIPayloadAcceptsGenericEncoderUnderRecognizedUUID(t *testing.T) {
-	payload := append(append([]byte{}, x264SEIUUIDHigh[:]...), make([]byte, 8)...)
-	payload = append(payload, []byte("Zencoder Video Encoding System\x00")...)
-	library, settings := findX264InfoSEIPayload(payload)
-	if library != "Zencoder Video Encoding System" || settings != "" {
-		t.Fatalf("generic encoder = %q, %q", library, settings)
+	for _, tc := range []struct{ text, library, settings string }{
+		{"Zencoder Video Encoding System", "Zencoder Video Encoding System", ""},
+		{"CustomTool - x264 - core 129 - options: wpp=1", "CustomTool", "wpp=1"},
+		{"x264pro - Adobe Exporter - x264 - core 129", "x264pro - Adobe Exporter", ""},
+	} {
+		payload := append(append([]byte{}, x264SEIUUIDHigh[:]...), make([]byte, 8)...)
+		payload = append(append(payload, tc.text...), 0)
+		library, settings := findX264InfoSEIPayload(payload)
+		if library != tc.library || settings != tc.settings {
+			t.Errorf("generic encoder %q = %q, %q", tc.text, library, settings)
+		}
 	}
 }
 

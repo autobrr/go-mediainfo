@@ -164,19 +164,14 @@ func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track M
 	if builder == nil {
 		return
 	}
-	if hdr.x265Library != "" {
-		encoded := hdr.x265Library
-		if strings.HasPrefix(encoded, "x265 ") && !strings.HasPrefix(encoded, "x265 - ") {
-			encoded = "x265 - " + strings.TrimPrefix(encoded, "x265 ")
+	if library := hevcEncoderLibrary(hdr); library.raw != "" {
+		for _, name := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date"} {
+			builder.store.Clear(builder.ref, name)
 		}
-		builder.Fill("Encoded_Library", encoded, "Writing library", hdr.x265Library)
-		builder.Structured("Encoded_Library_Name", "x265")
-		if _, version := splitEncodedLibrary(encoded); version != "" {
-			builder.Structured("Encoded_Library_Version", version)
-		}
-		if hdr.x265Settings != "" {
-			builder.Fill("Encoded_Library_Settings", hdr.x265Settings, "Encoding settings", hdr.x265Settings)
-		}
+		library.fill(builder)
+	}
+	if hdr.x265Settings != "" {
+		builder.Fill("Encoded_Library_Settings", hdr.x265Settings, "Encoding settings", hdr.x265Settings)
 	}
 	if track.hasDolbyVision {
 		cfg := track.dolbyVision

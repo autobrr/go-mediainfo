@@ -136,6 +136,12 @@ func TestMPEG1SequenceHeaderUsesMPEG1DisplaySemantics(t *testing.T) {
 	}
 }
 
+func parseMPEGVideoWritingLibrary(data []byte) (library, name, version string) {
+	var parser mpeg2VideoParser
+	parser.consumeEncoderUserData(data)
+	return parser.info.EncodedLibrary, parser.info.EncodedLibraryName, parser.info.EncodedLibraryVersion
+}
+
 func TestParseMPEGVideoWritingLibrary(t *testing.T) {
 	library, name, version := parseMPEGVideoWritingLibrary([]byte("\x00\x87\x81\x00%encoded by TMPGEnc (ver. 2.59.47.155)\x00"))
 	if library != "encoded by TMPGEnc (ver. 2.59.47.155)" || name != "TMPGEnc" || version != "2.59.47.155" {
@@ -169,9 +175,18 @@ func TestParseMPEGVideoWritingLibraryUsesFirstRecognizedRun(t *testing.T) {
 			wantName:    "(c)2004 Saar Software",
 		},
 		{
-			name: "rejected runs only",
-			data: "unrelated encoder\x00another longer unrelated printable run",
+			name:        "generic encoder",
+			data:        "unrelated encoder\x00another longer unrelated printable run",
+			wantLibrary: "unrelated encoder",
+			wantName:    "unrelated encoder",
 		},
+		{name: "short run before longer one", data: "short\x00another encoder"},
+		{name: "caption payload", data: "GA94caption masquerading as a library"},
+		{name: "Nero", data: "Created with Nero 7", wantLibrary: "Created with Nero 7", wantName: "Ahead Nero"},
+		{name: "avi2mpg1", data: "encoded by avi2mpg1 ver 1.2", wantLibrary: "encoded by avi2mpg1 ver 1.2", wantName: "avi2mpg1", wantVersion: "1.2"},
+		{name: "XPress", data: "encoded by TMPGEnc 4.0 XPress Version. 1.2", wantLibrary: "encoded by TMPGEnc 4.0 XPress Version. 1.2", wantName: "TMPGEnc XPress", wantVersion: "1.2"},
+		{name: "MPEG Editor", data: "encoded by TMPGEnc MPEG Editor Version. 1.2", wantLibrary: "encoded by TMPGEnc MPEG Editor Version. 1.2", wantName: "TMPGEnc MPEG Editor", wantVersion: "1.2"},
+		{name: "Tristan Savatier", data: "MPEG Encoder v1.2 by Tristan Savatier", wantLibrary: "MPEG Encoder v1.2 by Tristan Savatier", wantName: "MPEG Encoder by Tristan Savatier", wantVersion: "1.2"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -180,6 +195,17 @@ func TestParseMPEGVideoWritingLibraryUsesFirstRecognizedRun(t *testing.T) {
 				t.Fatalf("library = %q, %q, %q; want %q, %q, %q", library, name, version, test.wantLibrary, test.wantName, test.wantVersion)
 			}
 		})
+	}
+}
+
+func TestMPEGVideoEncoderUserDataContinuesAcrossPackets(t *testing.T) {
+	var parser mpeg2VideoParser
+	parser.sequenceFactsFrozen = true
+	parser.consume([]byte("\x00\x00\x01\xb2initial vendor\x00\x00\x01\xb2encod"))
+	parser.consume([]byte("ed by TMPGEnc 7\x00\x00\x01\xb2build 19\x00\x00\x01\xb7"))
+	info := parser.finalize()
+	if info.EncodedLibrary != "encoded by TMPGEnc 7 build 19" || info.EncodedLibraryName != "TMPGEnc" || info.EncodedLibraryVersion != "7 build 19" {
+		t.Fatalf("unexpected library: %q, %q, %q", info.EncodedLibrary, info.EncodedLibraryName, info.EncodedLibraryVersion)
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 type matroskaAC3CanonicalFacts struct {
 	format          string
 	codecID         string
-	codecName       string
 	trackName       string
 	languageCode    string
 	displayLanguage string
@@ -92,9 +91,6 @@ func matroskaAC3CanonicalSeed(facts matroskaAC3CanonicalFacts) []fieldEntry {
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}

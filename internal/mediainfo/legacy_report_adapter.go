@@ -201,11 +201,19 @@ func publicReportMutationDelta(report Report, snapshot legacyReportState) Report
 // parserPresentationFactRows maps facts whose friendly display cannot recover
 // the original canonical value to the row that displays them.
 var parserPresentationFactRows = map[string]string{
-	"Format":                    "Format",
-	"Format_AdditionalFeatures": "Format",
-	"Format_Profile":            "Format profile",
-	"Language":                  "Language",
-	"Language_More":             "Language, more info",
+	"Format":                      "Format",
+	"Format_AdditionalFeatures":   "Format",
+	"Format_Profile":              "Format profile",
+	"Language":                    "Language",
+	"Language_More":               "Language, more info",
+	"Encoded_Application":         "Writing application",
+	"Encoded_Application_Name":    "Writing application",
+	"Encoded_Application_Version": "Writing application",
+	"Encoded_Library":             "Writing library",
+	"Encoded_Library_CompanyName": "Writing library",
+	"Encoded_Library_Name":        "Writing library",
+	"Encoded_Library_Version":     "Writing library",
+	"Encoded_Library_Date":        "Writing library",
 }
 
 // stripUnchangedSnapshotMaps keeps explicit compatibility-map changes and
@@ -290,7 +298,7 @@ func reportToFieldStore(report Report, useCanonicalSeeds bool) *fieldStore {
 		store.streams[generalRef].DirectCanonical = true
 		appendCanonicalSeed(store, generalRef, report.General.canonicalSeed)
 	} else {
-		appendLegacyTextFields(store, generalRef, report.General.Fields)
+		appendLegacyTextFields(store, generalRef, report.General)
 		restoreMatroskaTagIdentities(store.stream(generalRef), report.General)
 		if len(legacyMedia.Tracks) > 0 {
 			fields := filterDeletedLegacyJSONFields(legacyMedia.Tracks[0].Fields, report.General)
@@ -317,7 +325,7 @@ func reportToFieldStore(report Report, useCanonicalSeeds bool) *fieldStore {
 
 			appendCanonicalSeed(store, ref, stream.canonicalSeed)
 		} else {
-			appendLegacyTextFields(store, ref, stream.Fields)
+			appendLegacyTextFields(store, ref, stream)
 			restoreMatroskaTagIdentities(stored, stream)
 		}
 	}
@@ -567,17 +575,23 @@ func fieldStoreToLegacyReport(store *fieldStore) Report {
 }
 
 // appendLegacyTextFields imports legacy display fields as text-only canonical entries.
-func appendLegacyTextFields(store *fieldStore, ref streamRef, fields []Field) {
+func appendLegacyTextFields(store *fieldStore, ref streamRef, source Stream) {
 	stream := store.stream(ref)
-	for _, field := range fields {
+	libraryDisplayOverride := source.canonicalPolicy.EncoderLibraryDisplayOverride
+	for _, field := range source.Fields {
 		name, _, known := textFieldName(stream.Kind, field.Name)
+		displayOverride := name == "Encoded_Library" && libraryDisplayOverride != "" && field.Value == libraryDisplayOverride
+		if displayOverride {
+			name = "Encoded_Library/String"
+		}
 		store.appendEntry(stream, fieldEntry{
-			Name:      name,
-			Value:     fieldValue{Text: field.Value},
-			Dynamic:   !known,
-			Options:   fieldOptions{ShowText: true, ValueType: fieldValueString},
-			TextLabel: field.Name,
-			Projected: true,
+			Name:            name,
+			Value:           fieldValue{Text: field.Value},
+			Dynamic:         !known,
+			Options:         fieldOptions{ShowText: true, ValueType: fieldValueString},
+			TextLabel:       field.Name,
+			Projected:       true,
+			DisplayOverride: displayOverride,
 		})
 	}
 }
@@ -827,8 +841,15 @@ func cloneLegacyStream(stream Stream) Stream {
 	stream.reportStore = nil
 	stream.reportSnapshot = nil
 	tags := matroskaTagIdentities(stream)
+	libraryDisplayOverride := stream.canonicalPolicy.EncoderLibraryDisplayOverride
+	for _, entry := range stream.canonicalSeed {
+		if entry.Name == "Encoded_Library/String" && entry.Options.ShowText && entry.DisplayOverride {
+			libraryDisplayOverride = entry.Value.Text
+			break
+		}
+	}
 	stream.canonicalSeed = nil
-	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags}
+	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags, EncoderLibraryDisplayOverride: libraryDisplayOverride}
 	stream.Fields = append([]Field(nil), stream.Fields...)
 	stream.JSON = maps.Clone(stream.JSON)
 	stream.JSONRaw = maps.Clone(stream.JSONRaw)

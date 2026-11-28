@@ -27,6 +27,7 @@ func ParseMPEGVideo(file io.ReadSeeker, size int64) (ContainerInfo, []Stream, bo
 
 	builder := newCanonicalStreamBuilder(StreamVideo)
 	builder.Fill("Format", "MPEG Video", "Format", "MPEG Video")
+	info.encoderLibrary().fill(builder)
 	if info.Version != "" {
 		builder.Fill("Format_Version", extractVersionNumber(info.Version), "Format version", info.Version)
 	}

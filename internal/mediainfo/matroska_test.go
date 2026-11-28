@@ -234,7 +234,7 @@ func TestApplyMatroskaEncodersAddsFLACLibraryComponents(t *testing.T) {
 	stream.Fields = []Field{{Name: "Format", Value: "FLAC"}}
 	streams := []Stream{stream}
 
-	applyMatroskaEncoders(streams, map[uint64]string{42: "reference libFLAC 1.3.4 20220220"}, nil)
+	applyMatroskaEncoderTag(&streams[0], "reference libFLAC 1.3.4 20220220", "")
 	refreshCanonicalCompatibilitySnapshot(&streams[0])
 
 	for key, want := range map[string]string{
@@ -898,17 +898,17 @@ func TestParseMatroskaTagsCarriesTagLanguage(t *testing.T) {
 }
 
 func TestMergeMatroskaTailTrackTagsPreservesHeadKeys(t *testing.T) {
-	encoders := mergeMatroskaTagEncoders(map[uint64]string{1: "x264 core 164"}, map[uint64]string{2: "x265 4.1"})
-	settings := mergeMatroskaTagValues(map[uint64]string{1: "cabac=1"}, map[uint64]string{2: "crf=18"})
+	general := matroskaTagSet{}
+	general.set(matroskaTagField{name: "Encoded_Library", value: "old value"})
+	general.set(matroskaTagField{name: "Encoded_Library_Settings", value: "head settings"})
+	tail := matroskaTagSet{}
+	tail.set(matroskaTagField{name: "Encoded_Library", value: "new value"})
+	mergeMatroskaTagSet(&general, tail)
 	languages := mergeMatroskaTagValues(map[uint64]string{1: "eng"}, map[uint64]string{2: "jpn"})
-	for uid, want := range map[uint64]string{1: "x264 core 164", 2: "x265 4.1"} {
-		if encoders[uid] != want {
-			t.Fatalf("encoder[%d] = %q, want %q", uid, encoders[uid], want)
-		}
+	if general.get("Encoded_Library") != "new value" || general.get("Encoded_Library_Settings") != "head settings" || languages[1] != "eng" || languages[2] != "jpn" {
+		t.Fatalf("invalid tag merge: tags=%v languages=%v", general, languages)
 	}
-	if settings[1] != "cabac=1" || settings[2] != "crf=18" || languages[1] != "eng" || languages[2] != "jpn" {
-		t.Fatalf("tail map merge dropped head keys: settings=%v languages=%v", settings, languages)
-	}
+
 }
 
 func TestParseMatroskaLanguageOnlyTagsFromHeadAndTailWindows(t *testing.T) {

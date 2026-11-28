@@ -48,6 +48,7 @@ func projectTextStore(store *fieldStore, fallbackRef string) textReportProjectio
 	for _, streamIndex := range streamIndexes {
 		stream := &store.streams[streamIndex]
 		values := storedScalarValues(stream)
+		library := encoderLibraryDisplay(stream, values)
 		entries := make([]fieldEntry, 0, len(stream.Fields))
 		seen := make(map[string]bool)
 		for _, entry := range stream.Fields {
@@ -66,6 +67,12 @@ func projectTextStore(store *fieldStore, fallbackRef string) textReportProjectio
 			}
 			label := reportFieldLabel(version, identity, firstNonEmpty(entry.TextLabel, string(entry.Name)))
 			value := friendlyReportValue(stream.Kind, identity, entry.Value.Text, values, totalSize, version)
+			if identity == "Encoded_Library" {
+				if seen[identity] {
+					continue
+				}
+				value = firstNonEmpty(library, value)
+			}
 			if identity == "Format/Info" {
 				_, value = reportFormatPresentation(version, stream.Kind, values)
 			}
@@ -94,6 +101,7 @@ func projectTextStore(store *fieldStore, fallbackRef string) textReportProjectio
 		}
 		_, info := reportFormatPresentation(version, stream.Kind, values)
 		appendDisplay("Format/Info", info)
+		appendDisplay("Encoded_Library", library)
 		codec := storedCodecDescription(container, stream, values)
 		appendDisplay("CodecID/Info", codec.Info)
 		appendDisplay("CodecID/Hint", codec.Hint)

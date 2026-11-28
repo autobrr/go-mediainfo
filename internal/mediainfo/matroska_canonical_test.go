@@ -922,7 +922,7 @@ func TestMatroskaFLACCanonicalSeedTracksStatsAndEncoderTags(t *testing.T) {
 		durationSeconds: 2.5, durationPrec: 9, hasDuration: true,
 		source: "Blu-ray", hasSource: true,
 	}}, 4_096_000)
-	applyMatroskaEncoders(info.Tracks, map[uint64]string{123: "Lavc58.91.100 flac"}, nil)
+	applyMatroskaEncoderTag(&info.Tracks[0], "Lavc58.91.100 flac", "")
 	stream = info.Tracks[0]
 	sortFields(stream.Kind, stream.Fields)
 
@@ -1655,7 +1655,7 @@ func TestMatroskaOpusCanonicalSeedTracksStatsAndEncoderTags(t *testing.T) {
 		durationSeconds: 2.5, durationPrec: 9, hasDuration: true,
 		frameCount: 125, hasFrameCount: true, bitRate: 160_000, hasBitRate: true,
 	}}, 4_096_000)
-	applyMatroskaEncoders(info.Tracks, map[uint64]string{123: "opusenc opus-tools 0.2"}, map[uint64]string{123: "--vbr --bitrate 160"})
+	applyMatroskaEncoderTag(&info.Tracks[0], "opusenc opus-tools 0.2", "--vbr --bitrate 160")
 	stream = info.Tracks[0]
 	sortFields(stream.Kind, stream.Fields)
 
@@ -2004,7 +2004,7 @@ func TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts(t *testing.T) 
 	}
 	info := MatroskaInfo{Tracks: []Stream{stream}}
 	applyMatroskaVideoProbes(&info, map[uint64]*matroskaVideoProbe{1: {
-		codec: "AVC", writingLib: "x264 core 164 r3108 31e19f9", encoding: "cabac=1 / ref=4",
+		codec: "AVC", writingLib: "x264 - core 164 r3108 31e19f9", encoding: "cabac=1 / ref=4",
 		sliceCount: 4, timeCode: "00:00:00:00",
 	}})
 	stream = info.Tracks[0]

@@ -62,10 +62,11 @@ func findX264InfoSEIPayload(payload []byte) (string, string) {
 		}
 		text = text[:null]
 	}
-	if library, settings := findX264Info(text); library != "" || settings != "" {
-		return library, settings
+	if int64(len(text)) > embeddedAssetMaxStringBytes {
+		return "", ""
 	}
-	return findAVCEncoderInfo(text)
+	library, settings := findAVCEncoderInfo(text)
+	return sanitizeMatroskaTagValue(library), sanitizeMatroskaTagValue(settings)
 }
 
 // findAVCEncoderInfo mirrors File_Avc's handling of recognized x264/eavc UUID
@@ -73,23 +74,37 @@ func findX264InfoSEIPayload(payload []byte) (string, string) {
 // service name). The UUID and complete text boundary are validated by the
 // caller before this generic encoder string is accepted.
 func findAVCEncoderInfo(text []byte) (string, string) {
-	value := string(text)
-	parts := strings.Split(value, " - ")
-	if len(parts) == 0 {
-		return "", ""
-	}
-	library := strings.TrimFunc(parts[0], func(r rune) bool { return r < '0' })
-	if library == "" {
-		return "", ""
-	}
-	settings := ""
-	for _, part := range parts[1:] {
+	var library, settings string
+	index := 0
+	for part := range strings.SplitSeq(string(text), " - ") {
 		if options, ok := strings.CutPrefix(part, "options: "); ok {
 			settings = strings.Join(strings.Fields(options), " / ")
 			break
 		}
+		switch {
+		case index == 0:
+			library = trimBytesBelow(part, 0x30)
+		case index == 1 && strings.HasPrefix(library, "x264"):
+			library += " - " + part
+		}
+		index++
 	}
 	return library, settings
+}
+
+func avcEncoderLibrary(value string) encoderLibrary {
+	library := encoderLibrary{raw: value, name: value}
+	if version, ok := strings.CutPrefix(value, "x264 - "); ok {
+		library.name, library.version = "x264", version
+	} else if version, ok := strings.CutPrefix(value, "eavc "); ok {
+		library.name, library.version = "eavc", version
+	} else if strings.HasPrefix(value, "SUPER(C) by eRightSoft ") {
+		library.name = "SUPER(C) by eRightSoft"
+		if _, suffix, ok := strings.Cut(value, "2000-"); ok {
+			library.date, _, _ = strings.Cut(suffix, " ")
+		}
+	}
+	return library
 }
 
 func trimH264NALTrailingZeroes(nal []byte) []byte {

@@ -106,6 +106,12 @@ func canonicalMPEGTSFacts(stream *tsStream, fields []Field, values *mpegTSStruct
 
 	fillCanonicalMPEGTSVideoFacts(facts, stream)
 	fillCanonicalMPEGTSAudioFacts(facts, stream, isBDAV)
+	if library := stream.encoder; library.raw != "" {
+		facts.SetCanonical("Encoded_Library", library.raw)
+		facts.SetCanonical("Encoded_Library_Name", library.name)
+		facts.SetCanonical("Encoded_Library_Version", library.version)
+		facts.SetCanonical("Encoded_Library_Date", library.date)
+	}
 	copyMPEGTSFieldFacts(facts, fields)
 	if stream.kind == StreamAudio && facts.Canonical("ChannelLayout") != "" && facts.Canonical("ChannelPositions") == "" {
 		if channels := facts.Canonical("Channels"); channels != "" {
@@ -217,6 +223,9 @@ func copyMPEGTSFieldFacts(facts *canonicalStructuredFacts, fields []Field) {
 		case "Scan order":
 			key = "ScanOrder"
 		case "Writing library":
+			if facts.Canonical("Encoded_Library") != "" {
+				continue
+			}
 			value = canonicalEncodedLibrary(value)
 			key = "Encoded_Library"
 			if name, version := splitEncodedLibrary(value); name != "" {

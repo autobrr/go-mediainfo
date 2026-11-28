@@ -2221,26 +2221,8 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 					replaceCanonicalSeedFill(stream, "DisplayAspectRatio", "2.350", "", "")
 				}
 			}
-			if probe.writingLib != "" {
-				// Prefer bitstream-derived x264 library over generic container muxer strings (Lavc/ffmpeg).
-				existing := matroskaStreamDisplay(*stream, "Writing library")
-				lower := strings.ToLower(existing)
-				isGeneric := existing == "" || existing == "AVC Coding" || strings.HasPrefix(existing, "Lavc") || strings.Contains(lower, "ffmpeg") || strings.Contains(lower, "libx264")
-				if isGeneric {
-					encodedLibrary := probe.writingLib
-					if strings.HasPrefix(encodedLibrary, "x264 ") && !strings.HasPrefix(encodedLibrary, "x264 - ") {
-						encodedLibrary = "x264 - " + strings.TrimPrefix(encodedLibrary, "x264 ")
-					}
-					replaceCanonicalSeedFill(stream, "Encoded_Library", encodedLibrary, "Writing library", probe.writingLib)
-					if name, version := splitEncodedLibrary(encodedLibrary); name != "" {
-						overrideCanonicalSeedStructured(stream, "Encoded_Library_Name", name)
-						if version != "" {
-							overrideCanonicalSeedStructured(stream, "Encoded_Library_Version", version)
-						}
-					}
-				}
-			}
-			if probe.encoding != "" && matroskaStreamDisplay(*stream, "Encoding settings") == "" {
+			avcEncoderLibrary(probe.writingLib).replace(stream)
+			if probe.encoding != "" {
 				replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", probe.encoding, "Encoding settings", probe.encoding)
 			}
 			if probe.sliceCount > 1 {
@@ -2265,33 +2247,10 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 			if probe.timeCode != "" && stream.mkvStereoMode != 13 {
 				replaceCanonicalSeedFill(stream, "TimeCode_FirstFrame", probe.timeCode, "Time code of first frame", probe.timeCode)
 			}
-			if library := matroskaStreamDisplay(*stream, "Writing library"); library != "" {
-				encodedLibrary := canonicalEncodedLibrary(library)
-				replaceCanonicalSeedFill(stream, "Encoded_Library", encodedLibrary, "Writing library", library)
-				if name, version := splitEncodedLibrary(encodedLibrary); name != "" {
-					overrideCanonicalSeedStructured(stream, "Encoded_Library_Name", name)
-					if version != "" {
-						overrideCanonicalSeedStructured(stream, "Encoded_Library_Version", version)
-					}
-				}
-			}
-			if settings := matroskaStreamDisplay(*stream, "Encoding settings"); settings != "" {
-				replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", settings, "Encoding settings", settings)
-			}
+
 		}
 		if probe.codec == "MPEG Video" {
 			applyMatroskaMPEG2Probe(stream, &probe.mpeg2)
-			if probe.writingLib != "" {
-				library := probe.writingLib
-				if strings.Contains(library, "Video Mastering Works") && !strings.HasPrefix(library, "encoded by TMPGEnc ") {
-					library = "encoded by TMPGEnc " + library
-				}
-				replaceCanonicalSeedFill(stream, "Encoded_Library", library, "Writing library", library)
-				if strings.HasPrefix(library, "encoded by TMPGEnc ") {
-					replaceCanonicalSeedFill(stream, "Encoded_Library_Name", "TMPGEnc", "", "")
-					replaceCanonicalSeedFill(stream, "Encoded_Library_Version", strings.TrimPrefix(library, "encoded by TMPGEnc "), "", "")
-				}
-			}
 		}
 		if probe.codec == "MPEG-4 Visual" && probe.mpeg4Seen {
 			applyMatroskaMPEG4VisualProbe(stream, probe.mpeg4Visual)
@@ -2318,32 +2277,14 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 				replaceCanonicalSeedText(stream, "Format settings", "Film Grain Synthesis")
 			}
 		}
-		if probe.codec == "HEVC" && probe.hdrInfo.x265Library != "" {
-			// x265 SEI is stream-derived encoder metadata and is more specific than
-			// Matroska tag or muxer strings for HEVC video encoder fields, so it
-			// replaces both library and settings when present.
-			encodedLibrary := probe.hdrInfo.x265Library
-			if strings.HasPrefix(encodedLibrary, "x265 ") && !strings.HasPrefix(encodedLibrary, "x265 - ") {
-				encodedLibrary = "x265 - " + strings.TrimPrefix(encodedLibrary, "x265 ")
-			}
-			replaceCanonicalSeedFill(stream, "Encoded_Library", encodedLibrary, "Writing library", probe.hdrInfo.x265Library)
-			replaceCanonicalSeedFill(stream, "Encoded_Library_Name", "x265", "", "")
-			if _, version := splitEncodedLibrary(encodedLibrary); version != "" {
-				replaceCanonicalSeedFill(stream, "Encoded_Library_Version", version, "", "")
-			} else {
-				clearCanonicalSeedField(stream, "Encoded_Library_Version", "")
-			}
+		if probe.codec == "HEVC" {
+			hevcEncoderLibrary(probe.hdrInfo).replace(stream)
 			if probe.hdrInfo.x265Settings != "" {
 				replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", probe.hdrInfo.x265Settings, "Encoding settings", probe.hdrInfo.x265Settings)
 			}
-		}
-		if probe.codec == "HEVC" && probe.hevcSPS.Width > 0 && probe.hevcSPS.Height > 0 {
-			applyMatroskaInBandHEVCSPS(stream, probe.hevcSPS)
-		}
-		if probe.codec == "HEVC" && probe.hdrInfo.x265Library == "" && probe.hdrInfo.encoderLibrary != "" {
-			replaceCanonicalSeedFill(stream, "Encoded_Library", probe.hdrInfo.encoderLibrary, "Writing library", probe.hdrInfo.encoderLibrary)
-			replaceCanonicalSeedFill(stream, "Encoded_Library_Name", probe.hdrInfo.encoderName, "", "")
-			replaceCanonicalSeedFill(stream, "Encoded_Library_Version", probe.hdrInfo.encoderVersion, "", "")
+			if probe.hevcSPS.Width > 0 && probe.hevcSPS.Height > 0 {
+				applyMatroskaInBandHEVCSPS(stream, probe.hevcSPS)
+			}
 		}
 		if probe.codec == "HEVC" && probe.hdrInfo.timeCode != "" {
 			replaceCanonicalSeedFill(stream, "TimeCode_FirstFrame", probe.hdrInfo.timeCode, "Time code of first frame", probe.hdrInfo.timeCode)
@@ -2716,6 +2657,7 @@ func applyMatroskaMPEG2Probe(stream *Stream, parser *mpeg2VideoParser) {
 		return
 	}
 	parsed := parser.finalize()
+	parsed.encoderLibrary().replace(stream)
 	// Matroska cluster probing may stop before the generic MPEG parser's
 	// confidence window. Apply MediaInfo's strict fill gates here without
 	// weakening MPEG-PS/DVD projections that use different scan windows.
@@ -3320,16 +3262,6 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 	}
 	if probe.codec == "MPEG Video" {
 		probe.mpeg2.consume(payload)
-		if probe.writingLib == "" {
-			lower := bytes.ToLower(payload)
-			if index := bytes.Index(lower, []byte("encoded by tmpgenc ")); index >= 0 {
-				end := index
-				for end < len(payload) && payload[end] >= 0x20 && payload[end] < 0x7f {
-					end++
-				}
-				probe.writingLib = strings.TrimSpace(string(payload[index:end]))
-			}
-		}
 	}
 	if probe.codec == "MPEG-4 Visual" {
 		const maxMPEG4VisualProbeBytes = 4 << 20

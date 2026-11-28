@@ -12,7 +12,6 @@ import (
 type matroskaVideoCanonicalFacts struct {
 	format          string
 	codecID         string
-	codecName       string
 	codecPrivate    []byte
 	trackName       string
 	languageCode    string
@@ -163,9 +162,6 @@ func applyMatroskaVideoCanonicalTail(builder *canonicalStreamBuilder, facts matr
 	applyMatroskaStaticVideoColor(builder, facts)
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}
