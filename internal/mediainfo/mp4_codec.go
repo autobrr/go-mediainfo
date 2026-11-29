@@ -42,7 +42,8 @@ type SampleInfo struct {
 	Height        uint64
 	canonicalSeed []fieldEntry
 	// SampleEntryType is the four-character stsd sample-entry code.
-	SampleEntryType string
+	SampleEntryType        string
+	sampleDescriptionIndex uint32
 	// NonEmptySampleCount counts samples whose payload exceeds an empty tx3g record.
 	NonEmptySampleCount    uint64
 	chunkOffsetsHead       []uint64
@@ -112,7 +113,7 @@ func parseStsdForSample(buf []byte) (SampleInfo, bool) {
 		entry := buf[offset : offset+size]
 		typ := string(entry[4:8])
 		format := mapMP4SampleEntry(typ)
-		info := SampleInfo{Format: format, SampleEntryType: typ}
+		info := SampleInfo{Format: format, SampleEntryType: typ, sampleDescriptionIndex: uint32(i) + 1}
 		if isVideoSampleEntry(typ) {
 			result := parseVisualSampleEntry(entry, typ)
 			info.Fields = append(info.Fields, result.Fields...)

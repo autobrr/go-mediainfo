@@ -45,6 +45,11 @@ func TestParseX265InfoStringTrailingNUL(t *testing.T) {
 
 func TestParseX265InfoStringUsesEncoderIdentity(t *testing.T) {
 	var info hevcHDRInfo
+	parseX265InfoString([]byte("CustomTool"), &info)
+	parseX265InfoString([]byte("OtherTool - options: unrelated=1"), &info)
+	if info.x265Library != "CustomTool" || info.x265Settings != "" {
+		t.Fatalf("different generic encoder changed selected metadata: %q, %q", info.x265Library, info.x265Settings)
+	}
 	parseX265InfoString([]byte("CustomTool private build - options: wpp"), &info)
 	if got := hevcEncoderLibrary(info); got != (encoderLibrary{raw: "CustomTool", name: "CustomTool"}) || info.x265Settings != "wpp" {
 		t.Fatalf("generic HEVC identity = %+v, settings = %q", got, info.x265Settings)

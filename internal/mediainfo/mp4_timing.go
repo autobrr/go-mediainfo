@@ -59,6 +59,7 @@ func mergeSampleInfo(a, b SampleInfo) SampleInfo {
 	}
 	if b.SampleEntryType != "" {
 		info.SampleEntryType = b.SampleEntryType
+		info.sampleDescriptionIndex = b.sampleDescriptionIndex
 	}
 	if b.NonEmptySampleCount > 0 {
 		info.NonEmptySampleCount = b.NonEmptySampleCount

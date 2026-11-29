@@ -35,7 +35,9 @@ type MP4Track struct {
 	// SampleBytes is the total byte count described by sample sizes.
 	SampleBytes uint64
 	// SampleSizeHead retains leading sample sizes needed for bounded adjustments.
-	SampleSizeHead []uint32
+	SampleSizeHead         []uint32
+	fragmentSamples        []mp4FragmentSample
+	sampleDescriptionIndex uint32
 	// SampleSizeTail retains trailing sample sizes needed for edit-list trimming.
 	SampleSizeTail []uint32
 	// SampleDelta is the dominant decode-time delta in track timescale units.
@@ -126,6 +128,7 @@ type MP4Info struct {
 	generalExtra        []jsonKV
 	metadata            mp4Metadata
 	handlerManufacturer uint32
+	fragmentDefaults    map[uint32]mp4FragmentDefaults
 }
 
 // mp4Chapter stores one decoded chapter start and title.
@@ -166,6 +169,7 @@ func ParseMP4(r io.ReaderAt, size int64) (MP4Info, bool) {
 				if len(info.General) > 0 {
 					moovInfo.General = append(info.General, moovInfo.General...)
 				}
+				moovInfo.collectAVCFragmentSamples(r, size)
 				return moovInfo, true
 			}
 		}
@@ -271,6 +275,9 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 			if track, ok := parseTrak(payload, info.MovieTimescale, &budget, mp4GeneralHasTitle(info.General), &info.handlerManufacturer); ok {
 				info.Tracks = append(info.Tracks, track)
 			}
+		}
+		if boxType == "mvex" {
+			info.fragmentDefaults = parseMP4FragmentDefaults(sliceBox(buf, dataOffset, boxSize-headerSize))
 		}
 		offset += boxSize
 	}
@@ -511,6 +518,7 @@ func parseMdia(buf []byte, manufacturer *uint32, budget *embeddedAssetBudget) (M
 		Height:                 sampleInfo.Height,
 		canonicalSeed:          append([]fieldEntry(nil), sampleInfo.canonicalSeed...),
 		sampleEntryType:        sampleInfo.SampleEntryType,
+		sampleDescriptionIndex: sampleInfo.sampleDescriptionIndex,
 		nonEmptySampleCount:    sampleInfo.NonEmptySampleCount,
 		chunkOffsetsHead:       append([]uint64(nil), sampleInfo.chunkOffsetsHead...),
 		sampleToChunk:          append([]mp4SampleToChunkEntry(nil), sampleInfo.sampleToChunk...),

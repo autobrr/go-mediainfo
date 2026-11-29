@@ -1979,6 +1979,23 @@ func TestMatroskaMPEG4VisualCanonicalSeedTracksProbeFacts(t *testing.T) {
 	}
 }
 
+func TestMatroskaMPEG4VisualDivXBuildNormalization(t *testing.T) {
+	for _, test := range []struct{ library, display, name, version string }{
+		{"DivX503b1025p", "DivX 5.1.1 Beta2 (2003-11)", "DivX", "5.1.1 Beta2"},
+		{"DivX503b9999p", "DivX503b9999p", "", ""},
+	} {
+		stream := Stream{Kind: StreamVideo}
+		applyMatroskaMPEG4VisualProbe(&stream, mpeg4VisualInfo{WritingLibrary: test.library})
+		report := Report{General: Stream{Kind: StreamGeneral}, Streams: []Stream{stream}}
+		refreshCanonicalCompatibilitySnapshot(&report.Streams[0])
+		attachCanonicalStore(&report)
+		reports := []Report{report}
+		assertMatroskaTextRow(t, RenderTextWithOptions(reports, TextRenderOptions{Language: "raw"}), "Encoded_Library/String", test.display)
+		assertMatroskaTextRow(t, RenderText(reports), "Writing library", test.display)
+		assertEncoderLibraryComponents(t, renderedJSONTrack(t, reports, StreamVideo), test.library, test.name, test.version)
+	}
+}
+
 // TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts verifies AVC
 // configuration, TrackEntry, and bounded-probe facts across every renderer.
 func TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts(t *testing.T) {

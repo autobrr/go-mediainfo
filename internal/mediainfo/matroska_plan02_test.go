@@ -1,6 +1,7 @@
 package mediainfo
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -69,9 +70,106 @@ func TestMatroskaSelectorEncoderScope(t *testing.T) {
 	} {
 		body := append(buildMatroskaElement(mkvIDTagTargets, targets), buildMatroskaSimpleTag("ENCODER", "broken selector")...)
 		_, _, _, _, _, scoped := parseMatroskaTags(buildMatroskaElement(mkvIDTag, body), "", "")
-		if scoped.general.get("Encoded_Library") != "" || scoped.untargetedEncoders.get("Encoded_Library") != "" || len(scoped.tracks) != 0 {
+		if scoped.general.get("Encoded_Library") != "" || len(scoped.tracks) != 0 {
 			t.Errorf("malformed selector exposed an encoder: %x", targets)
 		}
+	}
+}
+
+func TestMatroskaTagSelectorsRequireCompleteTag(t *testing.T) {
+	sibling := buildMatroskaElement(mkvIDTag, append(buildMatroskaElement(mkvIDTagTargets, nil), buildMatroskaSimpleTag("TITLE", "Complete sibling")...))
+	scopedTag := buildMatroskaElement(mkvIDTag, append(buildMatroskaSimpleTag("ENCODER", "Scoped encoder"),
+		buildMatroskaElement(mkvIDTagTargets, buildMatroskaElement(mkvIDTagTrackUID, encodeMatroskaUint(42)))...))
+	tags := slices.Concat(sibling, scopedTag)
+	selector := len(sibling) + bytes.Index(scopedTag, buildMatroskaID(mkvIDTagTargets))
+	for _, test := range []struct {
+		name  string
+		buf   []byte
+		track string
+	}{
+		{"selector beyond read", tags[:selector], ""},
+		{"complete", tags, "Scoped encoder"},
+	} {
+		_, _, _, _, general, scoped := parseMatroskaTags(test.buf, "", "")
+		track := ""
+		if set := scoped.tracks[42]; set != nil {
+			track = set.get("Encoded_Library")
+		}
+		if general["TITLE"] != "Complete sibling" || scoped.general.get("Title") != "Complete sibling" || scoped.general.get("Encoded_Library") != "" || track != test.track {
+			t.Errorf("%s: General=%v scoped=%v track=%q, want sibling title and track %q", test.name, general, scoped.general.values, track, test.track)
+		}
+	}
+
+	// A head read that ends inside the Tag must not route it before the
+	// complete metadata read recovers its TrackUID.
+	head := buildMatroskaElement(mkvIDInfo, buildMatroskaElement(mkvIDMuxingApp, []byte("libmkv v1.23")))
+	head = append(head, buildMatroskaVideoTrackWithUID(42)...)
+	tagsHeader := len(buildMatroskaElement(mkvIDTags, scopedTag)) - len(scopedTag)
+	selector = tagsHeader + bytes.Index(scopedTag, buildMatroskaID(mkvIDTagTargets))
+	var file []byte
+	for padding := 0; ; {
+		segment := slices.Concat(head, buildMatroskaElement(0xEC, make([]byte, padding)), buildMatroskaElement(mkvIDTags, scopedTag))
+		file = append(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaElement(mkvIDSegment, segment)...)
+		offset := len(file) - len(buildMatroskaElement(mkvIDTags, scopedTag)) + selector
+		if offset == int(mkvMaxScan) {
+			break
+		}
+		padding += int(mkvMaxScan) - offset
+	}
+	path := filepath.Join(t.TempDir(), "boundary.mkv")
+	if err := os.WriteFile(path, file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := []Report{report}
+	if got := renderedJSONTrack(t, reports, StreamGeneral)["Encoded_Library"]; got != "libmkv v1.23" {
+		t.Errorf("General library = %v, want the muxer only", got)
+	}
+	if got := renderedJSONTrack(t, reports, StreamVideo)["Encoded_Library"]; got != "Scoped encoder" {
+		t.Errorf("Video library = %v, want the scoped tag", got)
+	}
+}
+
+func TestMatroskaGeneralEncoderTargetFormsShareScope(t *testing.T) {
+	encoderTag := func(targets []byte, encoder, settings string) []byte {
+		return buildMatroskaElement(mkvIDTag, slices.Concat(targets, buildMatroskaSimpleTag("ENCODER", encoder), buildMatroskaSimpleTag("ENCODER_SETTINGS", settings)))
+	}
+	missing := []byte(nil)
+	empty := buildMatroskaElement(mkvIDTagTargets, nil)
+	zero := buildMatroskaElement(mkvIDTagTargets, buildMatroskaElement(mkvIDTagTrackUID, []byte{0}))
+	for _, test := range []struct {
+		name          string
+		first, second []byte
+	}{
+		{"empty first", empty, missing},
+		{"missing first", missing, empty},
+		{"explicit zero first", zero, missing},
+		{"missing then explicit zero", missing, zero},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeMatroskaEncoderFixture(t, "libmkv v1.23",
+				encoderTag(test.first, "EarlierTool", "earlier=1"),
+				buildMatroskaElement(mkvIDTag, buildMatroskaSimpleTag("TITLE", "Untargeted title")),
+				buildMatroskaEncoderTag(42, "Track tool", "track=1"),
+				encoderTag(test.second, "LaterTool", "later=1"))
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reports := []Report{report}
+			general := renderedJSONTrack(t, reports, StreamGeneral)
+			if general["Encoded_Library"] != "libmkv v1.23 / LaterTool" || general["Encoded_Library_Settings"] != "later=1" || general["Title"] != nil {
+				t.Errorf("General = %v / %v / title %v", general["Encoded_Library"], general["Encoded_Library_Settings"], general["Title"])
+			}
+			assertMatroskaTextRow(t, renderedTextSection(RenderText(reports), StreamGeneral), "Writing library", "libmkv 1.23 / LaterTool")
+			video := renderedJSONTrack(t, reports, StreamVideo)
+			if video["Encoded_Library"] != "Track tool" || video["Encoded_Library_Settings"] != "track=1" {
+				t.Errorf("Video = %v / %v", video["Encoded_Library"], video["Encoded_Library_Settings"])
+			}
+		})
 	}
 }
 

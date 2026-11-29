@@ -87,7 +87,7 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 }
 
 func hasVorbisVendorDateSuffix(vendor string) bool {
-	if len(vendor) <= 9 {
+	if len(vendor) <= 9 || vendor[len(vendor)-9] != ' ' {
 		return false
 	}
 	date, _ := strconv.ParseUint(vendor[len(vendor)-8:], 10, 32)

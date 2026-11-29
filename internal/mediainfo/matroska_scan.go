@@ -2278,9 +2278,15 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 			}
 		}
 		if probe.codec == "HEVC" {
-			hevcEncoderLibrary(probe.hdrInfo).replace(stream)
-			if probe.hdrInfo.x265Settings != "" {
-				replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", probe.hdrInfo.x265Settings, "Encoding settings", probe.hdrInfo.x265Settings)
+			// The probe extends the CodecPrivate SEI, so its settings replace
+			// that source's settings with the library. Track tags apply later.
+			if library := hevcEncoderLibrary(probe.hdrInfo); library.raw != "" {
+				library.replace(stream)
+				if settings := probe.hdrInfo.x265Settings; settings != "" {
+					replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", settings, "Encoding settings", settings)
+				} else {
+					clearCanonicalSeedField(stream, "Encoded_Library_Settings", "Encoding settings")
+				}
 			}
 			if probe.hevcSPS.Width > 0 && probe.hevcSPS.Height > 0 {
 				applyMatroskaInBandHEVCSPS(stream, probe.hevcSPS)
@@ -3231,13 +3237,8 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 	if probe.codec == "AVC" {
 		// x264 metadata is valid only in a framed user_data_unregistered SEI with
 		// the x264/eavc UUID; arbitrary ASCII in a sample is not codec metadata.
-		if writingLib, enc := findLastX264InfoLengthPrefixed(payload, probe.nalLengthSize); writingLib != "" || enc != "" {
-			if probe.writingLib == "" && writingLib != "" {
-				probe.writingLib = writingLib
-			}
-			if probe.encoding == "" && enc != "" {
-				probe.encoding = enc
-			}
+		if writingLib, enc := findLastX264InfoLengthPrefixed(payload, probe.nalLengthSize); preferAVCEncoder(probe.writingLib, probe.encoding, writingLib, enc) {
+			probe.writingLib, probe.encoding = writingLib, enc
 		}
 		annexB := h264LengthPrefixedToAnnexB(payload, probe.nalLengthSize)
 		if len(annexB) > 0 {
@@ -3895,16 +3896,15 @@ func applyMatroskaMPEG4VisualProbe(stream *Stream, parsed mpeg4VisualInfo) {
 		}
 	}
 	replaceCanonicalSeedFill(stream, "Compression_Mode", "Lossy", "Compression mode", "Lossy")
-	if parsed.WritingLibrary != "" {
-		replaceCanonicalSeedFill(stream, "Encoded_Library", parsed.WritingLibrary, "Writing library", parsed.WritingLibrary)
-		if version, date, ok := xvidLibraryVersionDate(parsed.WritingLibrary); ok {
-			replaceCanonicalSeedFill(stream, "Encoded_Library_Name", "XviD", "", "")
-			replaceCanonicalSeedFill(stream, "Encoded_Library_Version", version, "", "")
-			if date != "" {
-				replaceCanonicalSeedFill(stream, "Encoded_Library_Date", date, "", "")
-			}
-		}
+	library := encoderLibrary{raw: parsed.WritingLibrary}
+	// Only a known build record identifies the producer; unknown builds keep
+	// their opaque user-data spelling.
+	if version, date, ok := xvidLibraryVersionDate(library.raw); ok {
+		library.name, library.version, library.date = "XviD", version, date
+	} else if version, date, ok := divxLibraryVersionDate(library.raw); ok {
+		library.name, library.version, library.date = "DivX", version, date
 	}
+	library.replace(stream)
 }
 
 // standardMatroskaH264GOPLength reports whether n is a conventional fixed GOP

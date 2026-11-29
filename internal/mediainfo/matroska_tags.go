@@ -25,13 +25,12 @@ type matroskaTagSet struct {
 
 // matroskaScopedTags separates file-level tags from TrackUID-targeted tags.
 type matroskaScopedTags struct {
-	general            matroskaTagSet
-	untargetedEncoders matroskaTagSet
-	tracks             map[uint64]*matroskaTagSet
+	general matroskaTagSet
+	tracks  map[uint64]*matroskaTagSet
 }
 
 func (s matroskaScopedTags) hasGeneralEncoder() bool {
-	return s.general.get("Encoded_Library") != "" || s.untargetedEncoders.get("Encoded_Library") != ""
+	return s.general.get("Encoded_Library") != ""
 }
 
 // set stores a non-empty normalized field with last-value-wins semantics and a
@@ -62,8 +61,9 @@ func (s matroskaTagSet) sorted() []matroskaTagField {
 	return fields
 }
 
-// set routes normalized fields to General or TrackUID storage. The reference
-// resolves encoder tags without a Targets element separately from UID zero.
+// set routes normalized fields to General or TrackUID storage. Encoder tags
+// without a Targets element share the General scope of empty and zero targets,
+// so the last value in physical order wins.
 func (s *matroskaScopedTags) set(target matroskaTagTarget, fields []matroskaTagField) {
 	if target.blockAddID != 0 || target.invalid {
 		return
@@ -71,7 +71,7 @@ func (s *matroskaScopedTags) set(target matroskaTagTarget, fields []matroskaTagF
 	if !target.present {
 		for _, field := range fields {
 			if matroskaEncoderTagField(field.name) {
-				s.untargetedEncoders.set(field)
+				s.general.set(field)
 			}
 		}
 		return
@@ -105,7 +105,6 @@ func mergeMatroskaScopedTags(dst *matroskaScopedTags, src matroskaScopedTags) {
 		return
 	}
 	mergeMatroskaTagSet(&dst.general, src.general)
-	mergeMatroskaTagSet(&dst.untargetedEncoders, src.untargetedEncoders)
 	if len(src.tracks) == 0 {
 		return
 	}
@@ -144,38 +143,30 @@ func matroskaEncoderTagField(name string) bool {
 }
 
 func applyMatroskaGeneralEncoder(general *Stream, muxingApp string, tags matroskaScopedTags) {
-	var library encoderLibrary
+	library := encoderLibrary{raw: muxingApp}
 	if name, version, _ := splitWritingApplication(muxingApp); exposeWritingApplicationComponents(name, version) {
 		library.name, library.version = name, version
 	}
-	var values []string
-	if muxingApp != "" {
-		values = append(values, muxingApp)
-	}
-	for _, set := range []matroskaTagSet{tags.general, tags.untargetedEncoders} {
-		if value := set.get("Encoded_Library"); value != "" && !slices.Contains(values, value) {
-			values = append(values, value)
+	var suffix string
+	if value := tags.general.get("Encoded_Library"); value != "" && value != muxingApp {
+		if muxingApp == "" {
+			library.raw = value
+		} else {
+			suffix = " / " + value
+			library.raw += suffix
 		}
 	}
-	library.raw = strings.Join(values, " / ")
 	library.replace(general)
-	if library.name != "" && len(values) > 1 {
+	if library.name != "" && suffix != "" {
 		general.canonicalSeed = append(general.canonicalSeed, fieldEntry{
 			Name: "Encoded_Library/String", TextLabel: "Writing library",
-			Value:           fieldValue{Text: library.display("") + " / " + strings.Join(values[1:], " / ")},
-			DisplayOverride: true,
-			Options:         fieldOptions{ShowText: true, ValueType: fieldValueString},
-			Sequence:        uint32(len(general.canonicalSeed)),
+			Value:         fieldValue{Text: library.display("") + suffix},
+			DisplaySuffix: suffix,
+			Options:       fieldOptions{ShowText: true, ValueType: fieldValueString},
+			Sequence:      uint32(len(general.canonicalSeed)),
 		})
 	}
-	settings := tags.general.get("Encoded_Library_Settings")
-	if value := tags.untargetedEncoders.get("Encoded_Library_Settings"); value != "" && settings != value {
-		if settings != "" {
-			settings += " / "
-		}
-		settings += value
-	}
-	if settings != "" {
+	if settings := tags.general.get("Encoded_Library_Settings"); settings != "" {
 		replaceCanonicalSeedFill(general, "Encoded_Library_Settings", settings, "Encoding settings", settings)
 	}
 }

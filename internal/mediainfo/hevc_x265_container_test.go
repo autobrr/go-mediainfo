@@ -1,6 +1,7 @@
 package mediainfo
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -227,4 +228,138 @@ func tsPacket(pid uint16, payloadStart bool, payload []byte) []byte {
 	packet[3] = 0x10
 	copy(packet[4:], payload)
 	return packet
+}
+
+// hevcEncoderEvidenceCases follow a generic unregistered-SEI encoder with
+// later in-band encoder evidence. Settings belong to the identity that
+// supplied them.
+var hevcEncoderEvidenceCases = []struct {
+	name, later                  string
+	library, libName, libVersion string
+	settings                     string
+}{
+	{name: "generic only", library: "CustomTool", libName: "CustomTool", settings: "generic-value=1"},
+	{name: "x265 replacement", later: "x265 - 9.9", library: "x265 - 9.9", libName: "x265", libVersion: "9.9"},
+	{name: "same identity", later: "CustomTool", library: "CustomTool", libName: "CustomTool", settings: "generic-value=1"},
+	{name: "x265 replacement with settings", later: "x265 - 9.9 - options: new-value=1", library: "x265 - 9.9", libName: "x265", libVersion: "9.9", settings: "new-value=1"},
+}
+
+const hevcGenericEncoderSEI = "CustomTool - options: generic-value=1"
+
+func hevcUserDataSEINAL(text string) []byte {
+	payload := append([]byte{0x2C, 0xA2, 0xDE, 0x09, 0xB5, 0x17, 0x47, 0xDB, 0xBB, 0x55, 0xA4, 0xFE, 0x7F, 0xC2, 0xFC, 0x4E}, text...)
+	return append([]byte{0x4E, 0x01, 0x05, byte(len(payload))}, payload...)
+}
+
+func assertHEVCEncoderEvidence(t *testing.T, fields map[string]string, library, name, version, settings string) {
+	t.Helper()
+	for key, want := range map[string]string{"Encoded_Library": library, "Encoded_Library_Name": name, "Encoded_Library_Version": version, "Encoded_Library_Settings": settings} {
+		if got := fields[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func analyzedHEVCEncoderFields(t *testing.T, name string, data []byte) map[string]string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]string{}
+	for _, field := range requireJSONVideoTrack(t, report).Fields {
+		fields[field.Key] = jsonFieldValue([]jsonKV{field}, field.Key)
+	}
+	return fields
+}
+
+func requireJSONVideoTrack(t *testing.T, report Report) jsonTrackOut {
+	t.Helper()
+	for _, track := range buildJSONPayload(report).Media.Tracks {
+		if jsonFieldValue(track.Fields, "@type") == string(StreamVideo) {
+			return track
+		}
+	}
+	t.Fatal("missing video JSON track")
+	return jsonTrackOut{}
+}
+
+func TestMPEGTSHEVCEncoderSettingsFollowIdentityAcrossPES(t *testing.T) {
+	const pmtPID, videoPID = 0x0100, 0x0101
+	for _, test := range hevcEncoderEvidenceCases {
+		t.Run(test.name, func(t *testing.T) {
+			pes := func(text string) []byte {
+				return append([]byte{0, 0, 1, 0xE0, 0, 0, 0x80, 0, 0, 0, 0, 1}, hevcUserDataSEINAL(text)...)
+			}
+			data := append(tsPacket(0, true, buildPATSection(pmtPID)), tsPacket(pmtPID, true, buildPMTSection(videoPID))...)
+			data = append(data, tsPacket(videoPID, true, pes(hevcGenericEncoderSEI))...)
+			if test.later != "" {
+				data = append(data, tsPacket(videoPID, true, pes(test.later))...)
+			}
+			data = append(data, tsPacket(0x1FFF, false, nil)...)
+			assertHEVCEncoderEvidence(t, analyzedHEVCEncoderFields(t, "hevc.ts", data), test.library, test.libName, test.libVersion, test.settings)
+		})
+	}
+}
+
+func TestMatroskaHEVCEncoderSettingsFollowInBandIdentity(t *testing.T) {
+	build := func(later string, tags ...[]byte) []byte {
+		sei := hevcUserDataSEINAL(hevcGenericEncoderSEI)
+		private := append(buildHEVCConfigWithX265SEI()[:23], 0x27, 0x00, 0x01, byte(len(sei)>>8), byte(len(sei)))
+		private = append(private, sei...)
+		track := buildMatroskaElement(mkvIDTrackNumber, encodeMatroskaUint(1))
+		track = append(track, buildMatroskaElement(mkvIDTrackUID, encodeMatroskaUint(7))...)
+		track = append(track, buildMatroskaElement(mkvIDTrackType, encodeMatroskaUint(1))...)
+		track = append(track, buildMatroskaElement(mkvIDCodecID, []byte("V_MPEGH/ISO/HEVC"))...)
+		track = append(track, buildMatroskaElement(mkvIDCodecPrivate, private)...)
+		track = append(track, buildMatroskaVideoSettings(320, 240)...)
+		segment := append(buildMatroskaInfo(), buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, track))...)
+		block := []byte{0}
+		if later != "" {
+			nal := hevcUserDataSEINAL(later)
+			block = append([]byte{byte(len(nal))}, nal...)
+		}
+		segment = append(segment, mkvClusterWithSimpleBlock(mkvBlockNoLace(block))...)
+		if len(tags) > 0 {
+			segment = append(segment, buildMatroskaElement(mkvIDTags, tags[0])...)
+		}
+		return append(buildMatroskaElement(mkvIDEBML, buildMatroskaElement(mkvIDDocType, []byte("matroska"))), buildMatroskaElement(mkvIDSegment, segment)...)
+	}
+	for _, test := range hevcEncoderEvidenceCases {
+		t.Run(test.name, func(t *testing.T) {
+			assertHEVCEncoderEvidence(t, analyzedHEVCEncoderFields(t, "hevc.mkv", build(test.later)), test.library, test.libName, test.libVersion, test.settings)
+		})
+	}
+	t.Run("track tag settings remain fallback", func(t *testing.T) {
+		data := build("x265 - 9.9", buildMatroskaEncoderTag(7, "TagTool", "tag-value=1"))
+		assertHEVCEncoderEvidence(t, analyzedHEVCEncoderFields(t, "hevc.mkv", data), "x265 - 9.9", "x265", "9.9", "tag-value=1")
+	})
+}
+
+func TestMP4HEVCEncoderSettingsFollowInBandIdentity(t *testing.T) {
+	for _, test := range hevcEncoderEvidenceCases {
+		t.Run(test.name, func(t *testing.T) {
+			entry := parseVisualSampleEntry(buildHEVCSampleEntry(buildHVCCRecord(hevcSPS8bit, hevcUserDataSEINAL(hevcGenericEncoderSEI))), "hvc1")
+			track := MP4Track{hevcSEI: entry.hevcSEI, hevcNALLengthSize: entry.nalLengthSize}
+			var sample []byte
+			if test.later != "" {
+				nal := hevcUserDataSEINAL(test.later)
+				sample = append([]byte{0, 0, 0, byte(len(nal))}, nal...)
+				track.SampleSizeHead, track.chunkOffsetsHead = []uint32{uint32(len(sample))}, []uint64{0}
+			}
+			builder := newCanonicalStreamBuilder(StreamVideo)
+			builder.ImportCanonicalSeed(entry.canonicalSeed)
+			applyMP4HEVCProbe(builder, probeMP4HEVC(bytes.NewReader(sample), track), track)
+			stream := builder.Snapshot(canonicalStreamPolicy{})
+			fields := map[string]string{}
+			for _, key := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Settings"} {
+				fields[string(key)], _ = canonicalSeedValue(stream, key)
+			}
+			assertHEVCEncoderEvidence(t, fields, test.library, test.libName, test.libVersion, test.settings)
+		})
+	}
 }

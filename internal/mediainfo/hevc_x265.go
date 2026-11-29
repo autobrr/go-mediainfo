@@ -46,7 +46,7 @@ func parseHEVCUserDataUnregistered(payload []byte, info *hevcHDRInfo) {
 // the name, segment 1 the version, the "options:" segment the settings; all other
 // segments (codec name, copyright, URL) are discarded.
 func parseX265InfoString(data []byte, info *hevcHDRInfo) {
-	if info.x265Seen || len(data) == 0 {
+	if (info.x265Seen && info.x265Settings != "") || len(data) == 0 {
 		return
 	}
 	// MediaInfo treats the payload as text and tolerates a single trailing NUL; any
@@ -90,14 +90,21 @@ func parseX265InfoString(data []byte, info *hevcHDRInfo) {
 	}
 
 	known := encodedLibrary == "x265" || strings.HasPrefix(encodedLibrary, "x265 - ")
-	if encodedLibrary == "" || (info.x265Library != "" && !known) {
+	if encodedLibrary == "" {
 		return
 	}
-	info.x265Seen = known
 	if version, ok := strings.CutPrefix(encodedLibrary, "x265 - "); ok {
 		encodedLibrary = "x265 " + version
 	}
-	info.x265Library = sanitizeMatroskaTagValue(encodedLibrary)
+	encodedLibrary = sanitizeMatroskaTagValue(encodedLibrary)
+	if info.x265Library != "" && (info.x265Seen || !known) {
+		if info.x265Library == encodedLibrary && info.x265Settings == "" {
+			info.x265Settings = sanitizeMatroskaTagValue(settings)
+		}
+		return
+	}
+	info.x265Seen = known
+	info.x265Library = encodedLibrary
 	info.x265Settings = sanitizeMatroskaTagValue(settings)
 }
 

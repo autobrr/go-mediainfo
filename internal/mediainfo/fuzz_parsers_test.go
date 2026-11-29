@@ -24,6 +24,7 @@ func FuzzMPEGVideoEncoderUserData(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		var parser mpeg2VideoParser
 		parser.consumeEncoderUserData(fuzzLimit(data))
+		parser.finalize()
 	})
 }
 
@@ -39,6 +40,18 @@ func FuzzDetectFormat(f *testing.F) {
 		header := data[:min(len(data), maxSniffBytes)]
 		_ = DetectFormat(header, "fixture.bin")
 		_ = detectFormat(header, "fixture.bin", bytes.NewReader(data), int64(len(data)))
+	})
+}
+
+func FuzzMP4Fragments(f *testing.F) {
+	var fragment, track bytes.Buffer
+	writeMP4Box(&track, "tfhd", []byte{0, 2, 0, 0, 0, 0, 0, 1})
+	writeMP4Box(&track, "trun", []byte{0, 0, 2, 1, 0, 0, 0, 1, 0, 0, 0, 56, 0, 0, 0, 8})
+	writeMP4Box(&fragment, "traf", track.Bytes())
+	f.Add(fragment.Bytes())
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		info := MP4Info{fragmentDefaults: map[uint32]mp4FragmentDefaults{1: {description: 1}}}
+		info.collectMP4Fragment(fuzzLimit(data), 0, 128, []mp4ByteRange{{start: 56, end: 128}}, map[uint32]*MP4Track{1: {sampleDescriptionIndex: 1}})
 	})
 }
 

@@ -71,6 +71,14 @@ func consumeMPEG2TSVideo(entry *tsStream, payload []byte, pts uint64, hasPTS boo
 	consumeMPEG2CaptionsTS(entry, payload, pts, hasPTS)
 }
 
+func (stream *tsStream) retainMPEG2Encoder() {
+	if stream.mpeg2Parser != nil {
+		if library := stream.mpeg2Parser.encoderLibrary(); library.raw != "" {
+			stream.encoder = library
+		}
+	}
+}
+
 func consumeMPEG2CaptionsTS(entry *tsStream, payload []byte, pts uint64, hasPTS bool) {
 	entry.videoCCCarry = append(entry.videoCCCarry, payload...)
 	buf := entry.videoCCCarry

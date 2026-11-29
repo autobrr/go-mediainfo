@@ -324,6 +324,8 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 			var scopedTags matroskaScopedTags
 			// Prefer SeekHead for a precise offset, but some files omit Tags entries.
 			tagsRead := false
+			incompleteTagRead := false
+			headCoverage := scanSize
 			if seekPos, ok := findMatroskaSeekPosition(buf, int(info.SegmentOffset), mkvIDTags); ok {
 				if tagsOffset, reason := checkedEmbeddedOffset(info.SegmentOffset, seekPos, size); reason == embeddedAssetAccepted {
 					tagsSize := min(size-tagsOffset, int64(8<<20))
@@ -331,7 +333,9 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 						tagsBuf := make([]byte, tagsSize)
 						if n, err := r.ReadAt(tagsBuf, tagsOffset); n == len(tagsBuf) && (err == nil || err == io.EOF) {
 							tagEncoders, tagSettings, tagLangs, tagStats, generalTags, scopedTags = parseMatroskaTagsFromBuffer(tagsBuf, encodedDate, writingApp)
-							tagsRead = matroskaTagsHaveData(tagEncoders, tagSettings, tagLangs, tagStats, generalTags) || len(scopedTags.untargetedEncoders.values) != 0
+							tagsRead = matroskaTagsHaveData(tagEncoders, tagSettings, tagLangs, tagStats, generalTags) || len(scopedTags.general.values) != 0
+						} else {
+							incompleteTagRead = true
 						}
 					}
 				}
@@ -349,6 +353,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 							head = buf
 						}
 					}
+					headCoverage = int64(len(head))
 					headEncoders, headSettings, headLangs, headStats, headGeneralTags, headScopedTags := parseMatroskaTagsFromBuffer(head, encodedDate, writingApp)
 					tagEncoders = headEncoders
 					tagSettings = headSettings
@@ -364,7 +369,11 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 			statsComplete := matroskaHasCompleteCombinedTagStats(info.Tracks, info.tagStats, tagStats)
 			generalComplete := info.scopedTags.hasGeneralEncoder() || scopedTags.hasGeneralEncoder()
 			encodersComplete := !needEncoders || matroskaHasCompleteTagEncoders(info.Tracks, tagEncoders, tagSettings)
-			if (!langsComplete || !statsComplete || !generalComplete || !encodersComplete) && size > (32<<20) {
+			needsTail := (!langsComplete || !statsComplete || !generalComplete || !encodersComplete) && size > (32<<20)
+			// A track tag can also sit past the 16 MiB head window in a
+			// file smaller than the usual tail window.
+			needsEncoderTail := !encodersComplete && !incompleteTagRead && size > headCoverage
+			if needsTail || needsEncoderTail {
 				tailSize := min(size, int64(32<<20))
 				if tailSize > 0 {
 					tail := make([]byte, tailSize)
@@ -3642,10 +3651,12 @@ func parseMatroskaTags(buf []byte, encodedDate, writingApp string) (map[uint64]s
 			break
 		}
 		dataStart := pos + idLen + sizeLen
-		dataEnd := dataStart + int(size)
-		if size == unknownVintSize || dataEnd > len(buf) {
-			dataEnd = len(buf)
+		if size == unknownVintSize || dataStart > len(buf) || size > uint64(len(buf)-dataStart) {
+			// A Tag cut by the read window can have selectors in the bytes that
+			// were not read; a later complete read owns it.
+			break
 		}
+		dataEnd := dataStart + int(size)
 		if id == mkvIDTag {
 			target, tags, fields, tagLanguage := parseMatroskaTag(buf[dataStart:dataEnd])
 			trackUID := target.trackUID
@@ -4337,12 +4348,14 @@ func matroskaHasCompleteTagEncoders(streams []Stream, encoders, settings map[uin
 			continue
 		}
 		format := matroskaStreamScalar(stream, "Format")
-		needsSettings := stream.Kind == StreamVideo && (format == "AVC" || format == "HEVC")
+		needsSettings := stream.Kind == StreamVideo || stream.Kind == StreamAudio
 		needsLibrary := stream.Kind == StreamVideo || (stream.Kind == StreamAudio && (format == "AC-3" || format == "E-AC-3" || format == "FLAC" || format == "Opus"))
 		if needsLibrary && encoders[uid] == "" && matroskaStreamScalar(stream, "Encoded_Library") == "" {
 			return false
 		}
-		if needsSettings && settings[uid] == "" && matroskaStreamScalar(stream, "Encoded_Library_Settings") == "" {
+		// Settings from HEVC CodecPrivate can be superseded by the in-band
+		// encoder. Keep the tag fallback available before that probe runs.
+		if needsSettings && settings[uid] == "" && (format == "HEVC" || matroskaStreamScalar(stream, "Encoded_Library_Settings") == "") {
 			return false
 		}
 	}

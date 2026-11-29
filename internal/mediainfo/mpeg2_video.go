@@ -118,7 +118,7 @@ type mpeg2VideoInfo struct {
 type mpeg2VideoParser struct {
 	carry               []byte
 	info                mpeg2VideoInfo
-	encoderUserData     string
+	encoderUserData     []byte
 	rescanFromZero      bool
 	expectPictureExt    bool
 	intraFrozen         bool
@@ -252,20 +252,23 @@ func (p *mpeg2VideoParser) consume(data []byte) {
 	}
 }
 
+// consumeEncoderUserData retains the accepted encoder user data in physical
+// order; finalization classifies it once. A value too short to name an encoder
+// leaves the accepted one in place, and a build continuation extends only an
+// accepted encoder.
 func (p *mpeg2VideoParser) consumeEncoderUserData(data []byte) {
 	value := mpegVideoEncoderUserData(data)
-	if value == "" {
-		return
-	}
 	if strings.HasPrefix(value, "build") {
-		if int64(len(p.encoderUserData)+1+len(value)) > embeddedAssetMaxStringBytes {
+		if len(p.encoderUserData) == 0 || int64(len(p.encoderUserData)+1+len(value)) > embeddedAssetMaxStringBytes {
 			return
 		}
-		value = p.encoderUserData + " " + value
+		p.encoderUserData = append(append(p.encoderUserData, ' '), value...)
+		return
 	}
-	p.encoderUserData = value
-	library := classifyMPEGVideoWritingLibrary(value)
-	p.info.EncodedLibrary, p.info.EncodedLibraryName, p.info.EncodedLibraryVersion = library.raw, library.name, library.version
+	if len(value) < mpegVideoMinWritingLibraryBytes {
+		return
+	}
+	p.encoderUserData = append(p.encoderUserData[:0], value...)
 }
 
 func mpegVideoEncoderUserData(data []byte) string {
@@ -310,8 +313,11 @@ func mpegVideoEncoderUserData(data []byte) string {
 	return strings.TrimLeft(string(value), "0")
 }
 
+// mpegVideoMinWritingLibraryBytes is the shortest user-data value that names an encoder.
+const mpegVideoMinWritingLibraryBytes = 8
+
 func classifyMPEGVideoWritingLibrary(value string) encoderLibrary {
-	if len(value) < 8 {
+	if len(value) < mpegVideoMinWritingLibraryBytes {
 		return encoderLibrary{}
 	}
 	library := encoderLibrary{raw: value, name: value}
@@ -781,6 +787,8 @@ func (p *mpeg2VideoParser) finalize() mpeg2VideoInfo {
 }
 
 func (p *mpeg2VideoParser) finalizeWithProgressivePictureThreshold(useProgressivePictures bool) mpeg2VideoInfo {
+	library := p.encoderLibrary()
+	p.info.EncodedLibrary, p.info.EncodedLibraryName, p.info.EncodedLibraryVersion = library.raw, library.name, library.version
 	// Record the final GOP length if the stream ends without a following GOP header.
 	if p.sawGOP && p.currentGOPCount > 0 && !p.finalGOPRecorded {
 		if p.gopLength == 0 {
@@ -925,6 +933,10 @@ func (p *mpeg2VideoParser) finalizeWithProgressivePictureThreshold(useProgressiv
 		}
 	}
 	return p.info
+}
+
+func (p *mpeg2VideoParser) encoderLibrary() encoderLibrary {
+	return classifyMPEGVideoWritingLibrary(string(p.encoderUserData))
 }
 
 func (p *mpeg2VideoParser) finalizeTS() mpeg2VideoInfo {

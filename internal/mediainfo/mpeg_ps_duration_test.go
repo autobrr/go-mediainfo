@@ -3,6 +3,7 @@ package mediainfo
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,7 +140,8 @@ func TestMPEG1SequenceHeaderUsesMPEG1DisplaySemantics(t *testing.T) {
 func parseMPEGVideoWritingLibrary(data []byte) (library, name, version string) {
 	var parser mpeg2VideoParser
 	parser.consumeEncoderUserData(data)
-	return parser.info.EncodedLibrary, parser.info.EncodedLibraryName, parser.info.EncodedLibraryVersion
+	info := parser.finalize()
+	return info.EncodedLibrary, info.EncodedLibraryName, info.EncodedLibraryVersion
 }
 
 func TestParseMPEGVideoWritingLibrary(t *testing.T) {
@@ -206,6 +208,53 @@ func TestMPEGVideoEncoderUserDataContinuesAcrossPackets(t *testing.T) {
 	info := parser.finalize()
 	if info.EncodedLibrary != "encoded by TMPGEnc 7 build 19" || info.EncodedLibraryName != "TMPGEnc" || info.EncodedLibraryVersion != "7 build 19" {
 		t.Fatalf("unexpected library: %q, %q, %q", info.EncodedLibrary, info.EncodedLibraryName, info.EncodedLibraryVersion)
+	}
+}
+
+func TestMPEGVideoEncoderUserDataKeepsAcceptedLibrary(t *testing.T) {
+	const full = "encoded by TMPGEnc (ver. 7.2)"
+	tests := []struct {
+		name        string
+		packets     []string
+		wantLibrary string
+		wantVersion string
+	}{
+		{name: "short packet after library", packets: []string{full, "ABCD"}, wantLibrary: full, wantVersion: "7.2"},
+		{name: "orphan build", packets: []string{"build 1"}},
+		{name: "short packet before orphan build", packets: []string{"ABCD", "build 1"}},
+		{name: "repeated build", packets: []string{full, "build 530", "build 530", "build 530"}, wantLibrary: full + " build 530 build 530 build 530", wantVersion: "7.2"},
+		{name: "distinct builds", packets: []string{full, "build 530", "build 600"}, wantLibrary: full + " build 530 build 600", wantVersion: "7.2"},
+		{name: "replacement after short packet", packets: []string{full, "ABCD", "encoded by TMPGEnc 7", "build 19"}, wantLibrary: "encoded by TMPGEnc 7 build 19", wantVersion: "7 build 19"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var parser mpeg2VideoParser
+			var stream []byte
+			for _, packet := range test.packets {
+				stream = append(append(stream, 0, 0, 1, 0xB2), packet...)
+			}
+			parser.consume(append(stream, 0, 0, 1, 0xB7))
+			info := parser.finalize()
+			wantName := ""
+			if test.wantLibrary != "" {
+				wantName = "TMPGEnc"
+			}
+			if info.EncodedLibrary != test.wantLibrary || info.EncodedLibraryName != wantName || info.EncodedLibraryVersion != test.wantVersion {
+				t.Fatalf("library = %q, %q, %q; want %q, %q, %q", info.EncodedLibrary, info.EncodedLibraryName, info.EncodedLibraryVersion, test.wantLibrary, wantName, test.wantVersion)
+			}
+		})
+	}
+}
+
+func TestMPEGVideoEncoderBuildContinuationKeepsRetainedBound(t *testing.T) {
+	base := "encoded by " + strings.Repeat("x", int(embeddedAssetMaxStringBytes)-len("encoded by ")-len(" build 1")-1)
+	var parser mpeg2VideoParser
+	parser.consumeEncoderUserData([]byte(base))
+	parser.consumeEncoderUserData([]byte("build 1"))
+	parser.consumeEncoderUserData([]byte("build 2"))
+	info := parser.finalize()
+	if want := base + " build 1"; info.EncodedLibrary != want {
+		t.Fatalf("library length = %d, suffix %q; want length %d", len(info.EncodedLibrary), info.EncodedLibrary[max(0, len(info.EncodedLibrary)-16):], len(want))
 	}
 }
 

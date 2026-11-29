@@ -304,7 +304,7 @@ func TestRawTextTMPGEncLibraryNormalization(t *testing.T) {
 	const input = "encoded by TMPGEnc (ver. 2.59.47.155)"
 	var parser mpeg2VideoParser
 	parser.consumeEncoderUserData([]byte(input))
-	if got := parser.info.encoderLibrary().display(""); got != "TMPGEnc 2.59.47.155" {
+	if got := parser.finalize().encoderLibrary().display(""); got != "TMPGEnc 2.59.47.155" {
 		t.Fatalf("Writing library = %q", got)
 	}
 }

@@ -1407,6 +1407,7 @@ func parseMPEGTSWithPacketSize(file io.ReadSeeker, size int64, packetSize int64,
 						}
 					}
 					flushMPEG2XDSReorder(st)
+					st.retainMPEG2Encoder()
 					st.pesPayloadKnown = false
 					st.pesPayloadRemaining = 0
 					st.pesData = st.pesData[:0]
@@ -1460,6 +1461,7 @@ func parseMPEGTSWithPacketSize(file io.ReadSeeker, size int64, packetSize int64,
 			processPES(entry)
 		}
 		flushMPEG2XDSReorder(entry)
+		entry.retainMPEG2Encoder()
 		if entry.kind == StreamVideo && entry.format == "MPEG Video" && entry.mpeg2Parser != nil && entry.mpeg2Parser.sawSequence {
 			info := entry.mpeg2Parser.finalizeTS()
 			if !entry.hasMPEG2Info {
@@ -2826,9 +2828,6 @@ func parseMPEGTSWithPacketSize(file io.ReadSeeker, size int64, packetSize int64,
 			fields = append(fields, Field{Name: "Codec ID", Value: formatTSCodecID(st.streamType)})
 		}
 		if st.kind == StreamVideo {
-			if st.format == "MPEG Video" {
-				st.encoder = st.mpeg2Info.encoderLibrary()
-			}
 			if st.encoder.raw != "" {
 				fields = append(fields, Field{Name: "Writing library", Value: st.encoder.display("")})
 			}
@@ -3657,10 +3656,9 @@ func processPES(entry *tsStream) {
 			entry.hevcHDR.timeCode = hdr.timeCode
 		}
 		if library := hevcEncoderLibrary(hdr); library.raw != "" && (entry.encoder.raw == "" || hdr.x265Seen && entry.encoder.name != "x265") {
+			// Settings belong to the identity that supplied them.
 			entry.encoder = library
-			if hdr.x265Settings != "" {
-				entry.encoding = hdr.x265Settings
-			}
+			entry.encoding = hdr.x265Settings
 		} else if library.raw == entry.encoder.raw && entry.encoding == "" {
 			entry.encoding = hdr.x265Settings
 		}
@@ -3761,20 +3759,18 @@ func processPES(entry *tsStream) {
 			}
 		}
 	}
-	if entry.kind == StreamVideo && entry.format == "AVC" && (entry.encoder.raw == "" || entry.encoding == "") && len(entry.pesData) > 0 {
+	if entry.kind == StreamVideo && entry.format == "AVC" && (entry.encoder.name != "x264" || entry.encoding == "") && len(entry.pesData) > 0 {
 		writingLib, encoding := findX264InfoAnnexB(entry.pesData)
-		if writingLib != "" && entry.encoder.raw == "" {
+		if preferAVCEncoder(entry.encoder.raw, entry.encoding, writingLib, encoding) {
 			entry.encoder = avcEncoderLibrary(writingLib)
-		}
-		if encoding != "" && entry.encoding == "" {
 			entry.encoding = encoding
 		}
-		if entry.format == "AVC" && encoding != "" {
+		if entry.encoder.name == "x264" && entry.encoding != "" {
 			// Prefer x264 signaled GOP over heuristics. MediaInfo's GOP N matches keyint on common streams.
-			if n, ok := findX264Keyint(encoding); ok {
+			if n, ok := findX264Keyint(entry.encoding); ok {
 				entry.h264GOPN = n
 			}
-			if b, ok := findX264Bframes(encoding); ok {
+			if b, ok := findX264Bframes(entry.encoding); ok {
 				entry.h264GOPM = b + 1
 			}
 		}

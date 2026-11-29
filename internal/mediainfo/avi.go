@@ -580,12 +580,10 @@ func canonicalAVIVideoStream(st *aviStream, main aviMainHeader, size int64) Stre
 			structuredFacts.SetSame("Encoded_Library_Date", date)
 		}
 	}
-	if strings.HasPrefix(st.writingLib, "DivX") {
+	if version, date, ok := divxLibraryVersionDate(st.writingLib); ok {
 		structuredFacts.SetSame("Encoded_Library_Name", "DivX")
-		if version, date, ok := divxLibraryVersionDate(st.writingLib); ok {
-			structuredFacts.SetSame("Encoded_Library_Version", version)
-			structuredFacts.SetSame("Encoded_Library_Date", date)
-		}
+		structuredFacts.SetSame("Encoded_Library_Version", version)
+		structuredFacts.SetSame("Encoded_Library_Date", date)
 	}
 	if st.bufferSize > 0 {
 		structuredFacts.SetSame("BufferSize", strconv.FormatInt(st.bufferSize, 10))

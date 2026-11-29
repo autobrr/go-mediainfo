@@ -1,5 +1,7 @@
 package mediainfo
 
+import "strings"
+
 type encoderLibrary struct {
 	raw, name, version, date string
 }
@@ -36,16 +38,46 @@ func (library encoderLibrary) replace(stream *Stream) {
 	}
 }
 
-func encoderLibraryDisplay(stream *storedStream, values map[string]string) string {
-	for _, entry := range stream.Fields {
-		if entry.Name == "Encoded_Library/String" && entry.Options.ShowText && entry.DisplayOverride {
-			return entry.Value.Text
-		}
-	}
+// encoderLibraryValues reads the structured library facts of one stream.
+func encoderLibraryValues(values map[string]string) (encoderLibrary, string) {
 	return encoderLibrary{
 		raw: values["Encoded_Library"], name: values["Encoded_Library_Name"],
 		version: values["Encoded_Library_Version"], date: values["Encoded_Library_Date"],
-	}.display(values["Encoded_Library_CompanyName"])
+	}, values["Encoded_Library_CompanyName"]
+}
+
+// encoderLibraryDisplay composes the current components. A recorded
+// independent suffix, such as a Matroska General ENCODER tag joined after
+// MuxingApp, follows them while the current raw value still ends with it.
+func encoderLibraryDisplay(stream *storedStream, values map[string]string) string {
+	library, company := encoderLibraryValues(values)
+	display := library.display(company)
+	if library.name == "" {
+		return display
+	}
+	for _, entry := range stream.Fields {
+		if entry.Name == "Encoded_Library/String" && entry.Options.ShowText && entry.DisplaySuffix != "" {
+			if strings.HasSuffix(library.raw, entry.DisplaySuffix) {
+				display += entry.DisplaySuffix
+			}
+			break
+		}
+	}
+	return display
+}
+
+// encoderLibraryDisplaySuffix recovers the independent suffix of a public
+// display row from the components and raw value it was composed from.
+func encoderLibraryDisplaySuffix(display string, values map[string]string) string {
+	library, company := encoderLibraryValues(values)
+	if library.name == "" {
+		return ""
+	}
+	suffix, ok := strings.CutPrefix(display, library.display(company))
+	if !ok || !strings.HasPrefix(suffix, " / ") || !strings.HasSuffix(library.raw, suffix) {
+		return ""
+	}
+	return suffix
 }
 
 func (library encoderLibrary) display(company string) string {

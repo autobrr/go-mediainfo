@@ -11,39 +11,6 @@ var (
 	eavcSEIUUIDHigh = [8]byte{0xFB, 0x57, 0x4A, 0x60, 0xAC, 0x92, 0x4E, 0x68}
 )
 
-func findX264Info(data []byte) (string, string) {
-	idx := strings.Index(string(data), "x264 - core")
-	if idx == -1 {
-		return "", ""
-	}
-	s := string(data[idx:])
-	end := strings.IndexByte(s, 0)
-	if end != -1 {
-		s = s[:end]
-	}
-
-	writingLib := ""
-	if after, ok := strings.CutPrefix(s, "x264 - "); ok {
-		rest := after
-		parts := strings.SplitN(rest, " - ", 2)
-		if len(parts) > 0 {
-			version := strings.TrimLeft(parts[0], " \t\r\n")
-			writingLib = "x264 " + version
-		}
-	}
-
-	encoding := ""
-	if _, after, ok := strings.Cut(s, "options:"); ok {
-		opts := strings.TrimSpace(after)
-		if opts != "" {
-			tokens := strings.Fields(opts)
-			encoding = strings.Join(tokens, " / ")
-		}
-	}
-
-	return writingLib, encoding
-}
-
 // findX264InfoSEIPayload validates the unregistered-SEI UUID and text payload
 // exactly as File_Avc does before exposing x264/eavc encoder metadata.
 func findX264InfoSEIPayload(payload []byte) (string, string) {
@@ -107,6 +74,17 @@ func avcEncoderLibrary(value string) encoderLibrary {
 	return library
 }
 
+func preferAVCEncoder(currentLibrary, currentSettings, library, settings string) bool {
+	if library == "" {
+		return false
+	}
+	if library == currentLibrary {
+		return currentSettings == "" && settings != ""
+	}
+	// A recognized x264 identity can supersede a provisional generic SEI.
+	return currentLibrary == "" || (avcEncoderLibrary(library).name == "x264" && avcEncoderLibrary(currentLibrary).name != "x264")
+}
+
 func trimH264NALTrailingZeroes(nal []byte) []byte {
 	for len(nal) > 1 && nal[len(nal)-1] == 0 {
 		nal = nal[:len(nal)-1]
@@ -159,9 +137,9 @@ func findX264InfoAnnexB(data []byte) (string, string) {
 		rbsp := nalToRBSP(trimH264NALTrailingZeroes(nal))
 		return scanSEIPayloads(rbsp, func(payloadType int, payload []byte) bool {
 			if payloadType == 5 && len(payload) > 16 {
-				writingLibrary, encoding = findX264InfoSEIPayload(payload)
-				if writingLibrary != "" {
-					return false
+				library, settings := findX264InfoSEIPayload(payload)
+				if preferAVCEncoder(writingLibrary, encoding, library, settings) {
+					writingLibrary, encoding = library, settings
 				}
 			}
 			return true
@@ -195,7 +173,7 @@ func findLastX264InfoLengthPrefixed(data []byte, lengthSize int) (string, string
 		rbsp := nalToRBSP(trimH264NALTrailingZeroes(nal))
 		scanSEIPayloads(rbsp, func(payloadType int, payload []byte) bool {
 			if payloadType == 5 && len(payload) > 16 {
-				if library, settings := findX264InfoSEIPayload(payload); library != "" || settings != "" {
+				if library, settings := findX264InfoSEIPayload(payload); library != "" {
 					writingLibrary, encoding = library, settings
 				}
 			}

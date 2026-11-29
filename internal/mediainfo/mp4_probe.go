@@ -133,7 +133,9 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 	}
 	annexB := append(make([]byte, 0, 1<<20), track.avcParameterSets...)
 	x264Payloads := 0
+	probeBudget := mp4CodecProbeBytes
 	for _, sample := range readMP4SampleHead(reader, track, mp4SampleSizeHeadMax) {
+		probeBudget -= len(sample)
 		converted := h264LengthPrefixedToAnnexB(sample, track.avcNALLengthSize)
 		if x264Payloads < 2 {
 			if writingLibrary, settings := findLastX264InfoLengthPrefixed(sample, track.avcNALLengthSize); writingLibrary != "" || settings != "" {
@@ -154,6 +156,23 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 		}
 		annexB = append(annexB, converted...)
 	}
+	// The fragment index supplies encoder evidence only. Fragment timing and
+	// GOP metadata do not have the sample-table contracts used above.
+	for _, span := range track.fragmentSamples {
+		if x264Payloads >= 2 || int64(span.size) > int64(probeBudget) || (avcEncoderLibrary(result.writingLibrary).name == "x264" && result.settings != "") {
+			break
+		}
+		sample := make([]byte, span.size)
+		if _, err := reader.ReadAt(sample, span.offset); err != nil {
+			break
+		}
+		probeBudget -= len(sample)
+		library, settings := findLastX264InfoLengthPrefixed(sample, track.avcNALLengthSize)
+		if preferAVCEncoder(result.writingLibrary, result.settings, library, settings) {
+			result.writingLibrary, result.settings = library, settings
+			x264Payloads++
+		}
+	}
 	result.gopM, result.gopN, result.hasGOP = inferH264GOP(annexB)
 	return result
 }
@@ -164,13 +183,13 @@ func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track M
 	if builder == nil {
 		return
 	}
+	// The probe extends the configuration-record SEI, so its library and
+	// settings replace that pair together.
 	if library := hevcEncoderLibrary(hdr); library.raw != "" {
-		for _, name := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date"} {
+		for _, name := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date", "Encoded_Library_Settings"} {
 			builder.store.Clear(builder.ref, name)
 		}
 		library.fill(builder)
-	}
-	if hdr.x265Settings != "" {
 		builder.Fill("Encoded_Library_Settings", hdr.x265Settings, "Encoding settings", hdr.x265Settings)
 	}
 	if track.hasDolbyVision {

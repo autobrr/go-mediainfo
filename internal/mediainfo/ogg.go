@@ -529,9 +529,6 @@ func fillOggLibrary(store *fieldStore, ref streamRef, format, vendor string) {
 		library = vorbisEncoderLibrary(vendor, StreamVideo)
 	case "Opus":
 		library.raw = strings.TrimSpace(vendor)
-		if strings.Contains(strings.ToLower(vendor), "opus") {
-			library.name = "libopus"
-		}
 	}
 	if library.raw != "" {
 		store.Fill(ref, "Encoded_Library", library.raw, fillReplace)

@@ -40,21 +40,38 @@ func parseMP4MetaWritingApp(payload []byte, app *strings.Builder, budget *embedd
 			break
 		}
 		if tag == "\xa9swr" || tag == "\xa9too" {
-			item := sliceBox(ilst, pos+h, n-h)
-			if data, ok := findMP4Box(item, "data"); ok && len(data) > 8 && int64(len(data)-8) <= embeddedAssetMaxStringBytes {
-				kind := binary.BigEndian.Uint32(data[:4])
-				if kind == 0 || kind == 1 || kind == 3 {
-					value := decodeQuickTimeSoftwareText(data[8:])
-					if value != "" && value != app.String() && budget.reserveString(uint64(len(value)), embeddedAssetMaxStringBytes) == embeddedAssetAccepted {
-						if app.Len() != 0 {
-							app.WriteString(" / ")
-						}
-						app.WriteString(value)
-					}
-				}
-			}
+			parseMP4SoftwareItem(sliceBox(ilst, pos+h, n-h), app, budget)
 		}
 		pos += n
+	}
+}
+
+func parseMP4SoftwareItem(item []byte, app *strings.Builder, budget *embeddedAssetBudget) {
+	for pos := int64(0); pos+8 <= int64(len(item)); {
+		size, typ, header := readMP4BoxHeaderFrom(item, pos)
+		if size <= 0 {
+			return
+		}
+		data := sliceBox(item, pos+header, size-header)
+		pos += size
+		if typ != "data" || len(data) <= 8 || int64(len(data)-8) > embeddedAssetMaxStringBytes {
+			continue
+		}
+		switch binary.BigEndian.Uint32(data[:4]) {
+		case 0, 1, 3:
+			value := decodeQuickTimeSoftwareText(data[8:])
+			if value == "" || value == app.String() {
+				continue
+			}
+			separator := ""
+			if app.Len() != 0 {
+				separator = " / "
+			}
+			if budget.reserveString(uint64(len(separator)+len(value)), embeddedAssetMaxStringBytes) == embeddedAssetAccepted {
+				app.WriteString(separator)
+				app.WriteString(value)
+			}
+		}
 	}
 }
 

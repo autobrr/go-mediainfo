@@ -483,6 +483,29 @@ func TestMP4SoftwareAtomsFollowTraversal(t *testing.T) {
 	}
 }
 
+func TestMP4SoftwareItemRetainsOrderedDataWithinBudget(t *testing.T) {
+	for _, name := range []string{"\xa9too", "\xa9swr"} {
+		for _, tc := range []struct {
+			first, second, want string
+		}{
+			{"Tool A", "Tool B", "Tool A / Tool B"},
+			{strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4), "b", strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4) + " / b"},
+			{strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4), "bb", strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4)},
+		} {
+			first := mp4MetaItemForTest(name, 1, []byte(tc.first))
+			second := mp4MetaItemForTest(name, 1, []byte(tc.second))
+			var item bytes.Buffer
+			writeMP4Box(&item, name, append(first[8:], second[8:]...))
+			var app strings.Builder
+			var budget embeddedAssetBudget
+			parseMP4MetaWritingApp(mp4MetaForTest("mdir", nil, item.Bytes(), true), &app, &budget)
+			if app.String() != tc.want || budget.stringBytes != int64(len(tc.want)) {
+				t.Errorf("%q with %d-byte first value: retained %d bytes, charged %d, want %d exact bytes", name, len(tc.first), app.Len(), budget.stringBytes, len(tc.want))
+			}
+		}
+	}
+}
+
 func TestMP4BMPCoverRenderedVisibility(t *testing.T) {
 	bmp := make([]byte, 58)
 	copy(bmp, "BM")
