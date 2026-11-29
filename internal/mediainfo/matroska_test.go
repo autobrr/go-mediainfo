@@ -859,6 +859,35 @@ func TestProbeMatroskaMP3UsesInfoFrameAndFollowingAudioFrame(t *testing.T) {
 	}
 }
 
+func TestParseMatroskaTagsRoutesEveryTrackUID(t *testing.T) {
+	var targets []byte
+	for _, uid := range []byte{7, 0, 8, 7} {
+		targets = append(targets, buildMatroskaElement(mkvIDTagTrackUID, []byte{uid})...)
+	}
+	body := buildMatroskaElement(mkvIDTagTargets, targets)
+	body = append(body, buildMatroskaSimpleTag("ENCODER", "SharedTool")...)
+	body = append(body, buildMatroskaSimpleTag("ENCODER_SETTINGS", "shared options")...)
+	body = append(body, buildMatroskaSimpleTag("DURATION", "00:00:02.000000000")...)
+	body = append(body, buildMatroskaSimpleTag("CUSTOM_TAG", "both tracks")...)
+	lang := append(buildMatroskaElement(mkvIDTagName, []byte("LANGUAGE")), buildMatroskaElement(mkvIDTagString, []byte("Japanese"))...)
+	lang = append(lang, buildMatroskaElement(mkvIDTagLanguage, []byte("jpn"))...)
+	body = append(body, buildMatroskaElement(mkvIDSimpleTag, lang)...)
+	tags := append(buildMatroskaElement(mkvIDTag, body), buildMatroskaEncoderTag(8, "TrackTool", "")...)
+
+	encoders, settings, langs, stats, general, scoped := parseMatroskaTags(tags, "", "")
+	for uid, want := range map[uint64]string{7: "SharedTool", 8: "TrackTool"} {
+		if encoders[uid] != want || settings[uid] != "shared options" || langs[uid] != "jpn" || !stats[uid].hasDuration || stats[uid].durationSeconds != 2 {
+			t.Errorf("track %d: encoder = %q, options = %q, language = %q, duration = %v", uid, encoders[uid], settings[uid], langs[uid], stats[uid])
+		}
+		if got := scoped.tracks[uid]; got == nil || got.get("CUSTOM_TAG") != "both tracks" {
+			t.Errorf("track %d lost its custom tag", uid)
+		}
+	}
+	if len(scoped.tracks) != 2 || len(general) != 0 || len(scoped.general.values) != 0 {
+		t.Fatalf("tag routing escaped the selected tracks: tracks = %d, general = %v", len(scoped.tracks), general)
+	}
+}
+
 func TestParseMatroskaTagsCarriesTagLanguage(t *testing.T) {
 	tag := buildMatroskaLanguageTag(7, "jpn")
 	_, _, langs, _, _, _ := parseMatroskaTags(tag, "", "")
@@ -1022,6 +1051,31 @@ func TestParseMatroskaReadsIndexedTagsAfterUnknownSizedCluster(t *testing.T) {
 	}
 }
 
+func TestMatroskaTagRecoveryWalksDenseUnknownSizedCluster(t *testing.T) {
+	file := padMatroskaSegmentForTest(t, []byte{0}, 18<<20)
+	file = append(append(file, buildMatroskaID(mkvIDCluster)...), 0xff)
+	file = append(file, buildMatroskaElement(mkvIDTimecode, []byte{0})...)
+	block := buildMatroskaElement(0xa3, append([]byte{0x81, 0, 0, 0x80}, make([]byte, 192)...))
+	file = append(file, bytes.Repeat(block, 33<<10)...)
+
+	forged := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(8, "EmbeddedTool", ""))
+	file = append(file, buildMatroskaElement(0xa3, append([]byte{0x81, 0, 0, 0x80}, forged...))...)
+	file = append(file, buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(7, "TailTool", ""))...)
+
+	reader := &matroskaTagReadRecorder{ReaderAt: bytes.NewReader(file)}
+	info := MatroskaInfo{SegmentOffset: 1, SegmentSize: int64(len(file) - 1)}
+	readMatroskaSegmentTags(reader, file[:mkvMaxScan], &info)
+	if got := info.scopedTags.tracks[7]; got == nil || got.get("Encoded_Library") != "TailTool" {
+		t.Fatal("lost the top-level tag after the dense Cluster")
+	}
+	if got := info.scopedTags.tracks[8]; got != nil {
+		t.Fatal("read an embedded tag from the SimpleBlock payload")
+	}
+	if reader.reads > 1024 {
+		t.Fatalf("dense Cluster tag recovery used %d reads", reader.reads)
+	}
+}
+
 func TestMatroskaTagRecoverySkipsFalseTailMarkers(t *testing.T) {
 	const fileSize = 52 << 20
 	const middle = 24 << 20
@@ -1042,9 +1096,11 @@ type matroskaTagReadRecorder struct {
 	io.ReaderAt
 	watchOffset  int64
 	walkedMiddle bool
+	reads        int
 }
 
 func (r *matroskaTagReadRecorder) ReadAt(p []byte, off int64) (int, error) {
+	r.reads++
 	if off == r.watchOffset {
 		r.walkedMiddle = true
 	}
