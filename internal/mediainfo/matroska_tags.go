@@ -29,10 +29,6 @@ type matroskaScopedTags struct {
 	tracks  map[uint64]*matroskaTagSet
 }
 
-func (s matroskaScopedTags) hasGeneralEncoder() bool {
-	return s.general.get("Encoded_Library") != ""
-}
-
 // set stores a non-empty normalized field with last-value-wins semantics and a
 // monotonic encounter position.
 func (s *matroskaTagSet) set(field matroskaTagField) {
@@ -98,8 +94,8 @@ func (s *matroskaScopedTags) set(target matroskaTagTarget, fields []matroskaTagF
 	}
 }
 
-// mergeMatroskaScopedTags fills missing General and per-track fields without
-// replacing values from an earlier, more authoritative parse window.
+// mergeMatroskaScopedTags applies tags in Segment order while retaining
+// the earlier value for fields whose precedence is first-wins.
 func mergeMatroskaScopedTags(dst *matroskaScopedTags, src matroskaScopedTags) {
 	if dst == nil {
 		return

@@ -97,15 +97,14 @@ func parseX265InfoString(data []byte, info *hevcHDRInfo) {
 		encodedLibrary = "x265 " + version
 	}
 	encodedLibrary = sanitizeMatroskaTagValue(encodedLibrary)
-	if info.x265Library != "" && (info.x265Seen || !known) {
-		if info.x265Library == encodedLibrary && info.x265Settings == "" {
-			info.x265Settings = sanitizeMatroskaTagValue(settings)
-		}
+	if info.x265Seen && info.x265Library != encodedLibrary {
 		return
+	}
+	if info.x265Library != encodedLibrary || settings != "" {
+		info.x265Settings = sanitizeMatroskaTagValue(settings)
 	}
 	info.x265Seen = known
 	info.x265Library = encodedLibrary
-	info.x265Settings = sanitizeMatroskaTagValue(settings)
 }
 
 func hevcEncoderLibrary(info hevcHDRInfo) encoderLibrary {

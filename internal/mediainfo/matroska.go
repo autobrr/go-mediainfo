@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -311,112 +310,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 				}
 			}
 		}
-		needEncoders := !matroskaHasCompleteTagEncoders(info.Tracks, nil, nil)
-		needLangs := !matroskaHasCompleteTagLanguages(info.Tracks, nil)
-		if (!matroskaHasCompleteTagStats(info.Tracks, info.tagStats) || needEncoders || needLangs || !info.scopedTags.hasGeneralEncoder()) && size > scanSize {
-			encodedDate := findField(info.General, "Encoded date")
-			writingApp := findField(info.General, "Writing application")
-			var tagEncoders map[uint64]string
-			var tagSettings map[uint64]string
-			var tagLangs map[uint64]string
-			var tagStats map[uint64]matroskaTagStats
-			var generalTags map[string]string
-			var scopedTags matroskaScopedTags
-			// Prefer SeekHead for a precise offset, but some files omit Tags entries.
-			tagsRead := false
-			incompleteTagRead := false
-			headCoverage := scanSize
-			if seekPos, ok := findMatroskaSeekPosition(buf, int(info.SegmentOffset), mkvIDTags); ok {
-				if tagsOffset, reason := checkedEmbeddedOffset(info.SegmentOffset, seekPos, size); reason == embeddedAssetAccepted {
-					tagsSize := min(size-tagsOffset, int64(8<<20))
-					if tagsSize > 0 {
-						tagsBuf := make([]byte, tagsSize)
-						if n, err := r.ReadAt(tagsBuf, tagsOffset); n == len(tagsBuf) && (err == nil || err == io.EOF) {
-							tagEncoders, tagSettings, tagLangs, tagStats, generalTags, scopedTags = parseMatroskaTagsFromBuffer(tagsBuf, encodedDate, writingApp)
-							tagsRead = matroskaTagsHaveData(tagEncoders, tagSettings, tagLangs, tagStats, generalTags) || len(scopedTags.general.values) != 0
-						} else {
-							incompleteTagRead = true
-						}
-					}
-				}
-			}
-			if !tagsRead {
-				// Fallback: scan a slightly larger prefix for the Tags element ID and parse in-memory.
-				headSize := min(size, int64(16<<20))
-				if headSize > 0 {
-					head := buf
-					if int64(len(head)) < headSize {
-						head = make([]byte, headSize)
-						copy(head, buf)
-						remaining := head[int64(len(buf)):]
-						if n, err := r.ReadAt(remaining, int64(len(buf))); n != len(remaining) || (err != nil && err != io.EOF) {
-							head = buf
-						}
-					}
-					headCoverage = int64(len(head))
-					headEncoders, headSettings, headLangs, headStats, headGeneralTags, headScopedTags := parseMatroskaTagsFromBuffer(head, encodedDate, writingApp)
-					tagEncoders = headEncoders
-					tagSettings = headSettings
-					tagLangs = headLangs
-					tagStats = headStats
-					generalTags = headGeneralTags
-					mergeMatroskaScopedTags(&scopedTags, headScopedTags)
-				}
-			}
-			// Fallback: some muxers place Tags at EOF. Non-empty maps are not proof
-			// that every required track or consumer key was present in the head window.
-			langsComplete := !needLangs || matroskaHasCompleteTagLanguages(info.Tracks, tagLangs)
-			statsComplete := matroskaHasCompleteCombinedTagStats(info.Tracks, info.tagStats, tagStats)
-			generalComplete := info.scopedTags.hasGeneralEncoder() || scopedTags.hasGeneralEncoder()
-			encodersComplete := !needEncoders || matroskaHasCompleteTagEncoders(info.Tracks, tagEncoders, tagSettings)
-			needsTail := (!langsComplete || !statsComplete || !generalComplete || !encodersComplete) && size > (32<<20)
-			// A track tag can also sit past the 16 MiB head window in a
-			// file smaller than the usual tail window.
-			needsEncoderTail := !encodersComplete && !incompleteTagRead && size > headCoverage
-			if needsTail || needsEncoderTail {
-				tailSize := min(size, int64(32<<20))
-				if tailSize > 0 {
-					tail := make([]byte, tailSize)
-					if n, err := r.ReadAt(tail, size-tailSize); n == len(tail) && (err == nil || err == io.EOF) {
-						_, _, langs, tailStats, tailGeneralTags, tailScopedTags := parseMatroskaTagsFromBuffer(tail, encodedDate, writingApp)
-						tagLangs = mergeMatroskaTagValues(tagLangs, langs)
-						tagStats = mergeMatroskaTailTagStats(tagStats, tailStats)
-						for name, value := range tailGeneralTags {
-							if generalTags == nil {
-								generalTags = map[string]string{}
-							}
-							if generalTags[name] == "" {
-								generalTags[name] = value
-							}
-						}
-						mergeMatroskaScopedTags(&scopedTags, tailScopedTags)
-					}
-				}
-			}
-
-			if len(tagStats) > 0 {
-				if info.tagStats == nil {
-					info.tagStats = map[uint64]matroskaTagStats{}
-				}
-				for uid, st := range tagStats {
-					current := info.tagStats[uid]
-					mergeMatroskaTagStats(&current, st)
-					info.tagStats[uid] = current
-				}
-			}
-			if len(tagLangs) > 0 && len(info.Tracks) > 0 {
-				applyMatroskaTagLanguages(info.Tracks, tagLangs)
-			}
-			for name, value := range generalTags {
-				if info.generalTags == nil {
-					info.generalTags = map[string]string{}
-				}
-				if info.generalTags[name] == "" {
-					info.generalTags[name] = value
-				}
-			}
-			mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
-		}
+		readMatroskaSegmentTags(r, buf, &info)
 		tagStatsComplete := false
 		if len(info.tagStats) > 0 {
 			tagStatsComplete = applyMatroskaTagStats(&info, info.tagStats, size)
@@ -3744,56 +3638,145 @@ func parseMatroskaTags(buf []byte, encodedDate, writingApp string) (map[uint64]s
 	return encodersByTrackUID, settingsByTrackUID, langsByTrackUID, statsByTrackUID, generalTags, scopedTags
 }
 
-// parseMatroskaTagsFromBuffer finds complete Tags elements in buf and merges
-// their legacy metadata, statistics, General fields, and TrackUID-scoped fields.
-func parseMatroskaTagsFromBuffer(buf []byte, encodedDate, writingApp string) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
-	encodersByTrackUID := map[uint64]string{}
-	settingsByTrackUID := map[uint64]string{}
-	langsByTrackUID := map[uint64]string{}
-	statsByTrackUID := map[uint64]matroskaTagStats{}
-	generalTags := map[string]string{}
-	var scopedTags matroskaScopedTags
-	pattern := []byte{0x12, 0x54, 0xC3, 0x67}
-	searchPos := 0
-	for searchPos+len(pattern) <= len(buf) {
-		index := bytes.Index(buf[searchPos:], pattern)
-		if index < 0 {
-			break
+// readMatroskaSegmentTags uses Segment SeekHead entries when available. Its
+// unindexed fallback follows declared child boundaries and skips their payloads.
+func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
+	const maxHeaders = 32 << 10
+	const headWindow = 16 << 20
+	const tailWindow = 32 << 20
+	segmentEnd := info.SegmentOffset + info.SegmentSize
+	parsedThrough := int64(len(head))
+	tailStart := segmentEnd - tailWindow
+	budget := uint64(maxEBMLElementReadBytes)
+	encodedDate := findField(info.General, "Encoded date")
+	writingApp := findField(info.General, "Writing application")
+	var scratch [12]byte // up to four ID bytes and eight size bytes
+
+	readHeader := func(pos int64) (id, size uint64, start int64) {
+		header := scratch[:min(int64(len(scratch)), segmentEnd-pos)]
+		if pos+int64(len(header)) <= int64(len(head)) {
+			header = head[pos : pos+int64(len(header))]
+		} else if n, err := r.ReadAt(header, pos); n != len(header) || (err != nil && err != io.EOF) {
+			return 0, 0, 0
 		}
-		start := searchPos + index
-		size, sizeLen, ok := readVintSize(buf, start+len(pattern))
-		if !ok || size == unknownVintSize {
-			searchPos = start + 1
-			continue
+		id, idLen, ok := readVintID(header, 0)
+		if !ok || idLen > 4 {
+			return 0, 0, 0
 		}
-		dataStart := start + len(pattern) + sizeLen
-		dataEnd := dataStart + int(size)
-		if dataStart >= len(buf) || dataEnd > len(buf) {
-			searchPos = start + 1
-			continue
+		size, sizeLen, ok := readVintSize(header, idLen)
+		start = pos + int64(idLen+sizeLen)
+		if !ok || (size != unknownVintSize && size > uint64(segmentEnd-start)) {
+			return 0, 0, 0
 		}
-		tagEncoders, tagSettings, tagLangs, tagStats, tagGeneral, tagScoped := parseMatroskaTags(buf[dataStart:dataEnd], encodedDate, writingApp)
-		maps.Copy(encodersByTrackUID, tagEncoders)
-		maps.Copy(settingsByTrackUID, tagSettings)
-		for uid, lang := range tagLangs {
-			if lang != "" && langsByTrackUID[uid] == "" {
-				langsByTrackUID[uid] = lang
-			}
-		}
-		for trackUID, stat := range tagStats {
-			current := statsByTrackUID[trackUID]
-			mergeMatroskaTagStats(&current, stat)
-			statsByTrackUID[trackUID] = current
-		}
-		for name, value := range tagGeneral {
-			if value != "" && generalTags[name] == "" {
-				generalTags[name] = value
-			}
-		}
-		mergeMatroskaScopedTags(&scopedTags, tagScoped)
-		searchPos = start + len(pattern)
+		return id, size, start
 	}
-	return encodersByTrackUID, settingsByTrackUID, langsByTrackUID, statsByTrackUID, generalTags, scopedTags
+
+	readTags := func(start int64, size uint64, trustedStats bool) {
+		if size == 0 || size > budget {
+			return
+		}
+		budget -= size
+		payload := make([]byte, size)
+		if n, err := r.ReadAt(payload, start); n != len(payload) || (err != nil && err != io.EOF) {
+			return
+		}
+		_, _, langs, stats, general, scoped := parseMatroskaTags(payload, encodedDate, writingApp)
+		applyMatroskaTagLanguages(info.Tracks, langs)
+		if trustedStats {
+			for uid, stat := range stats {
+				if info.tagStats == nil {
+					info.tagStats = make(map[uint64]matroskaTagStats)
+				}
+				current := info.tagStats[uid]
+				mergeMatroskaTagStats(&current, stat)
+				info.tagStats[uid] = current
+			}
+		} else {
+			// Tail-only tags can supply source metadata, but no numeric measurements.
+			info.tagStats = mergeMatroskaTailTagStats(info.tagStats, stats)
+		}
+		for name, value := range general {
+			if info.generalTags == nil {
+				info.generalTags = make(map[string]string)
+			}
+			if info.generalTags[name] == "" {
+				info.generalTags[name] = value
+			}
+		}
+		mergeMatroskaScopedTags(&info.scopedTags, scoped)
+	}
+
+	if segmentEnd > parsedThrough {
+		// SeekHead indexes all Tags elements in a conforming Segment. Validate
+		// each declared offset before relying on the index and apply in file order.
+		positions := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDTags)
+		slices.Sort(positions)
+		type tagExtent struct {
+			start int64
+			size  uint64
+		}
+		extents := make([]tagExtent, 0, min(len(positions), maxHeaders))
+		for _, offset := range positions[:min(len(positions), maxHeaders)] {
+			if offset >= uint64(info.SegmentSize) {
+				break
+			}
+			pos := info.SegmentOffset + int64(offset)
+			id, size, start := readHeader(pos)
+			if id != mkvIDTags || size == 0 || size == unknownVintSize {
+				break
+			}
+			extents = append(extents, tagExtent{start, size})
+		}
+		if len(extents) > 0 && len(extents) == len(positions) {
+			for _, extent := range extents {
+				if extent.start+int64(extent.size) > parsedThrough {
+					readTags(extent.start, extent.size, true)
+				}
+			}
+			return
+		}
+	}
+
+	// On large files with no usable Tags index, skip the header walk when
+	// neither bounded window even contains a Tags ID. A match only warrants
+	// walking the Segment; its position alone is never used to read metadata.
+	tagsID := []byte{0x12, 0x54, 0xC3, 0x67}
+	if tailStart > headWindow && !bytes.Contains(head[info.SegmentOffset:], tagsID) {
+		mayContainTags := func(start, end int64) bool {
+			window := make([]byte, end-start)
+			n, err := r.ReadAt(window, start)
+			return n != len(window) || (err != nil && err != io.EOF) || bytes.Contains(window, tagsID)
+		}
+		headStart := max(info.SegmentOffset, parsedThrough-int64(len(tagsID)-1))
+		if !mayContainTags(headStart, headWindow) && !mayContainTags(tailStart, segmentEnd) {
+			return
+		}
+	}
+
+	pos := info.SegmentOffset
+	for range maxHeaders {
+		if pos >= segmentEnd || budget == 0 {
+			return
+		}
+		id, size, start := readHeader(pos)
+		if id == 0 || id == mkvIDSegment || id == mkvIDEBML {
+			return
+		}
+		if size == unknownVintSize {
+			if id != mkvIDCluster {
+				return
+			}
+			// An unknown-sized Cluster ends at the next Segment-level element.
+			// Walk its immediate children to find that boundary.
+			parsedThrough = min(parsedThrough, pos)
+			pos = start
+			continue
+		}
+		pos = start + int64(size)
+		if id == mkvIDTags && pos > parsedThrough && (pos <= headWindow || start >= tailStart) {
+			readTags(start, size, pos <= headWindow)
+		}
+	}
 }
 
 // matroskaTagTarget identifies the stream or file scope selected by a Tags
@@ -4302,78 +4285,6 @@ func mergeMatroskaAttachmentNames(initial, rescanned []string) []string {
 		}
 	}
 	return out
-}
-
-// matroskaTagsHaveData reports whether a bounded Tags read produced any
-// publishable metadata and can therefore suppress the head-scan fallback.
-func matroskaTagsHaveData(encoders, settings, langs map[uint64]string, stats map[uint64]matroskaTagStats, general map[string]string) bool {
-	return len(encoders) > 0 || len(settings) > 0 || len(langs) > 0 || len(stats) > 0 || len(general) > 0
-}
-
-// matroskaHasCompleteTagLanguages reports whether every audio stream lacking a
-// TrackEntry language has a track-scoped candidate language.
-func matroskaHasCompleteTagLanguages(streams []Stream, langs map[uint64]string) bool {
-	for _, stream := range streams {
-		language, _ := canonicalSeedValue(stream, "Language")
-		if stream.Kind != StreamAudio || language != "" {
-			continue
-		}
-		uid := streamTrackUID(stream)
-		if uid == 0 || langs[uid] == "" {
-			return false
-		}
-	}
-	return true
-}
-
-// matroskaHasCompleteCombinedTagStats evaluates completeness after merging
-// candidate measurements with already-published per-track statistics.
-func matroskaHasCompleteCombinedTagStats(streams []Stream, existing, candidate map[uint64]matroskaTagStats) bool {
-	combined := make(map[uint64]matroskaTagStats, len(existing)+len(candidate))
-	maps.Copy(combined, existing)
-	for uid, stat := range candidate {
-		current := combined[uid]
-		mergeMatroskaTagStats(&current, stat)
-		combined[uid] = current
-	}
-	return matroskaHasCompleteTagStats(streams, combined)
-}
-
-// matroskaHasCompleteTagEncoders checks which bounded reads can still supply
-// missing encoder fields for a track.
-func matroskaHasCompleteTagEncoders(streams []Stream, encoders, settings map[uint64]string) bool {
-	for _, stream := range streams {
-		uid := streamTrackUID(stream)
-		if uid == 0 {
-			continue
-		}
-		format := matroskaStreamScalar(stream, "Format")
-		needsSettings := stream.Kind == StreamVideo || stream.Kind == StreamAudio
-		needsLibrary := stream.Kind == StreamVideo || (stream.Kind == StreamAudio && (format == "AC-3" || format == "E-AC-3" || format == "FLAC" || format == "Opus"))
-		if needsLibrary && encoders[uid] == "" && matroskaStreamScalar(stream, "Encoded_Library") == "" {
-			return false
-		}
-		// Settings from HEVC CodecPrivate can be superseded by the in-band
-		// encoder. Keep the tag fallback available before that probe runs.
-		if needsSettings && settings[uid] == "" && (format == "HEVC" || matroskaStreamScalar(stream, "Encoded_Library_Settings") == "") {
-			return false
-		}
-	}
-	return true
-}
-
-// mergeMatroskaTagValues fills missing per-track values without replacing
-// values parsed from an earlier, more authoritative window.
-func mergeMatroskaTagValues(dst, src map[uint64]string) map[uint64]string {
-	if dst == nil && len(src) > 0 {
-		dst = make(map[uint64]string, len(src))
-	}
-	for uid, value := range src {
-		if value != "" && dst[uid] == "" {
-			dst[uid] = value
-		}
-	}
-	return dst
 }
 
 // parseMatroskaSimpleTagTree walks nested SimpleTag elements, retaining their

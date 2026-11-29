@@ -79,14 +79,26 @@ func parseQuickTimeSoftwareText(payload []byte) string {
 	if len(payload) < 4 {
 		return ""
 	}
-	size := uint64(binary.BigEndian.Uint32(payload))
-	if size == 0 || size > uint64(len(payload)-4) {
-		size = uint64(binary.BigEndian.Uint16(payload))
-	}
-	if size == 0 || size > uint64(len(payload)-4) || size > uint64(embeddedAssetMaxStringBytes) {
+	size := int64(binary.BigEndian.Uint32(payload))
+	wideSize := size != 0 && size <= int64(len(payload)-4)
+	if !wideSize && binary.BigEndian.Uint16(payload) == 0 {
 		return ""
 	}
-	return decodeQuickTimeSoftwareText(payload[4 : 4+size])
+	for len(payload) >= 4 {
+		size = int64(binary.BigEndian.Uint16(payload))
+		if wideSize {
+			size = int64(binary.BigEndian.Uint32(payload))
+		}
+		payload = payload[4:]
+		if size > int64(len(payload)) || size > embeddedAssetMaxStringBytes {
+			return ""
+		}
+		if value := decodeQuickTimeSoftwareText(payload[:size]); value != "" {
+			return value
+		}
+		payload = payload[size:]
+	}
+	return ""
 }
 
 func decodeQuickTimeSoftwareText(data []byte) string {

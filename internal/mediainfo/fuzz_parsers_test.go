@@ -117,6 +117,11 @@ func FuzzParseMatroskaContainers(f *testing.F) {
 	f.Add([]byte{}, uint8(128))
 	f.Add([]byte{0x1A, 0x45, 0xDF, 0xA3}, uint8(128))
 	f.Add([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01}, uint8(128))
+	segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7)...)
+	segment = append(append(segment, buildMatroskaID(mkvIDCluster)...), 0xFF)
+	segment = append(segment, buildMatroskaElement(mkvIDTimecode, []byte{0})...)
+	segment = append(segment, buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(7, "Encoder", "options"))...)
+	f.Add(buildMatroskaElement(mkvIDSegment, segment), uint8(128))
 
 	f.Fuzz(func(t *testing.T, data []byte, speed uint8) {
 		data = fuzzLimit(data)

@@ -1,6 +1,7 @@
 package mediainfo
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestFindX264InfoAnnexBUsesSEIPayloadBoundary(t *testing.T) {
 	nal = append(nal, text...)
 	nal = append(nal, 0x80, 0, 0, 1, 0x65, 0xFF)
 
-	library, settings := findX264InfoAnnexB(nal)
+	library, settings := scanAVCEncoderAnnexB(nal, "", "")
 	if library != "x264 - core 164 r3108" {
 		t.Fatalf("library=%q", library)
 	}
@@ -24,14 +25,18 @@ func TestFindX264InfoAnnexBUsesSEIPayloadBoundary(t *testing.T) {
 	}
 }
 
-func TestFindLastX264InfoLengthPrefixedValidatesNALType(t *testing.T) {
+func TestScanAVCEncoderLengthPrefixedValidatesNALType(t *testing.T) {
 	frame := func(nal []byte) []byte {
 		framed := make([]byte, 4, len(nal)+4)
 		binary.BigEndian.PutUint32(framed, uint32(len(nal)))
 		return append(framed, nal...)
 	}
 	sei := func(crf string) []byte {
-		text := []byte("x264 - core 164 r3108 - H.264/MPEG-4 AVC codec - options: cabac=1 crf=" + crf + "\x00")
+		text := []byte("x264 - core 164 r3108")
+		if crf != "" {
+			text = append(text, " - H.264/MPEG-4 AVC codec - options: cabac=1 crf="+crf...)
+		}
+		text = append(text, 0)
 		payloadSize := 16 + len(text)
 		nal := []byte{0x06, 0x05, byte(payloadSize)}
 		uuid := append(x264SEIUUIDHigh[:], make([]byte, 8)...)
@@ -40,21 +45,64 @@ func TestFindLastX264InfoLengthPrefixedValidatesNALType(t *testing.T) {
 		return append(nal, 0x80)
 	}
 
-	sample := append(frame(sei("35.0")), frame(sei("16.0"))...)
-	library, settings := findLastX264InfoLengthPrefixed(sample, 4)
+	sample := append(append(frame(sei("35.0")), frame(sei("16.0"))...), frame(sei(""))...)
+	library, settings := scanAVCEncoderLengthPrefixed(sample, 4, "", "")
 	if library != "x264 - core 164 r3108" || settings != "cabac=1 / crf=16.0" {
 		t.Fatalf("valid SEI = library %q settings %q", library, settings)
 	}
 
 	forged := frame([]byte("\x65x264 - core 164 - options: crf=1.0\x00"))
-	if library, settings := findLastX264InfoLengthPrefixed(forged, 4); library != "" || settings != "" {
+	if library, settings := scanAVCEncoderLengthPrefixed(forged, 4, "", ""); library != "" || settings != "" {
 		t.Fatalf("non-SEI marker accepted: library %q settings %q", library, settings)
 	}
 
 	malformed := frame(sei("18.0"))
 	binary.BigEndian.PutUint32(malformed, uint32(len(malformed)))
-	if library, settings := findLastX264InfoLengthPrefixed(malformed, 4); library != "" || settings != "" {
+	if library, settings := scanAVCEncoderLengthPrefixed(malformed, 4, "", ""); library != "" || settings != "" {
 		t.Fatalf("malformed length accepted: library %q settings %q", library, settings)
+	}
+}
+
+func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		headers []string
+		want    string
+	}{
+		{"later empty options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165"}, "bitrate=5000"},
+		{"duplicate generic messages", []string{"GenericTool", "GenericTool", "x264 - core 165 - options: bitrate=5000"}, "bitrate=5000"},
+		{"new options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165 - options: bitrate=6000"}, "bitrate=6000"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var data []byte
+			var sizes []uint32
+			var fragments []mp4FragmentSample
+			ts := tsStream{kind: StreamVideo, format: "AVC"}
+			for _, header := range test.headers {
+				nal := []byte{0x06, 0x05, byte(16 + len(header))}
+				nal = append(nal, x264SEIUUIDHigh[:]...)
+				nal = append(nal, "ZZZZZZZZ"...)
+				nal = append(append(nal, header...), 0x80)
+				size := uint32(4 + len(nal))
+				fragments = append(fragments, mp4FragmentSample{offset: int64(len(data)), size: size})
+				sizes = append(sizes, size)
+				data = append(binary.BigEndian.AppendUint32(data, uint32(len(nal))), nal...)
+				ts.pesData = append([]byte{0, 0, 1}, nal...)
+				processPES(&ts)
+			}
+			for _, track := range []MP4Track{
+				{avcNALLengthSize: 4, SampleSizeHead: sizes, chunkOffsetsHead: []uint64{0}},
+				{avcNALLengthSize: 4, fragmentSamples: fragments},
+			} {
+				probe := probeMP4AVC(bytes.NewReader(data), track)
+				if probe.writingLibrary != "x264 - core 165" || probe.settings != test.want {
+					t.Errorf("fragmented %v: library = %q, settings = %q, want %q", len(track.fragmentSamples) > 0, probe.writingLibrary, probe.settings, test.want)
+				}
+			}
+			if ts.encoder.raw != "x264 - core 165" || ts.encoding != test.want {
+				t.Errorf("TS library = %q, settings = %q, want %q", ts.encoder.raw, ts.encoding, test.want)
+			}
+		})
 	}
 }
 
@@ -86,7 +134,7 @@ func TestFindX264InfoSEIPayloadAcceptsGenericEncoderUnderRecognizedUUID(t *testi
 	}
 }
 
-func TestFindLastX264InfoLengthPrefixedRejectsZeroTrailingSEI(t *testing.T) {
+func TestScanAVCEncoderLengthPrefixedRejectsZeroTrailingSEI(t *testing.T) {
 	text := []byte("x264 - core 84 - options: bitrate=20000\x00")
 	payloadSize := 16 + len(text)
 	nal := make([]byte, 0, 3+payloadSize+1)
@@ -98,7 +146,7 @@ func TestFindLastX264InfoLengthPrefixedRejectsZeroTrailingSEI(t *testing.T) {
 	framed := make([]byte, 4, len(nal)+4)
 	binary.BigEndian.PutUint32(framed, uint32(len(nal)))
 	framed = append(framed, nal...)
-	if library, settings := findLastX264InfoLengthPrefixed(framed, 4); library != "" || settings != "" {
+	if library, settings := scanAVCEncoderLengthPrefixed(framed, 4, "", ""); library != "" || settings != "" {
 		t.Fatalf("zero-trailing SEI accepted: library %q settings %q", library, settings)
 	}
 }

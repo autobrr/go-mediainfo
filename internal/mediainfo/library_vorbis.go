@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var vorbisLibraries = func() map[string]encoderLibrary {
@@ -36,11 +37,11 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 		switch {
 		case hasMarker:
 			library.name, library.date = name, date
-			if len(date) > 9 {
-				library.version = date[9:]
+			if versionStart := vorbisTextOffset(date, 9); versionStart < len(date) {
+				library.version = date[versionStart:]
 				if !strings.Contains(library.version, "(") {
 					library.version = strings.ReplaceAll(library.version, " ", ".")
-					library.date = date[:8]
+					library.date = date[:vorbisTextOffset(date, 8)]
 				}
 			}
 		case hasVorbisVendorDateSuffix(vendor):
@@ -66,9 +67,10 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 		if library.version == "" {
 			library.version = library.date
 		}
-		if len(library.date) == 8 {
+		if utf8.RuneCountInString(library.date) == 8 {
 			date := library.date
-			library.date = date[:4] + "-" + date[4:6] + "-" + date[6:]
+			yearEnd, monthEnd := vorbisTextOffset(date, 4), vorbisTextOffset(date, 6)
+			library.date = date[:yearEnd] + "-" + date[yearEnd:monthEnd] + "-" + date[monthEnd:]
 		}
 	}
 	switch {
@@ -84,6 +86,17 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 		library.name = "libFLAC"
 	}
 	return library
+}
+
+// vorbisTextOffset converts the reference's character positions to byte offsets.
+func vorbisTextOffset(text string, count int) int {
+	for offset := range text {
+		if count == 0 {
+			return offset
+		}
+		count--
+	}
+	return len(text)
 }
 
 func hasVorbisVendorDateSuffix(vendor string) bool {

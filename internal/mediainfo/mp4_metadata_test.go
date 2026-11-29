@@ -447,7 +447,9 @@ func TestMP4VendorIncludesAllHandlers(t *testing.T) {
 
 func TestMP4SoftwareAtomsFollowTraversal(t *testing.T) {
 	legacyText := []byte("Caf\xe9")
-	legacy := binary.BigEndian.AppendUint16(nil, uint16(len(legacyText)))
+	// A valid empty localized record precedes the first usable value.
+	legacy := []byte{0, 2, 0, 0, 0, 0}
+	legacy = binary.BigEndian.AppendUint16(legacy, uint16(len(legacyText)))
 	legacy = append(legacy, 0, 0)
 	legacy = append(legacy, legacyText...)
 	apple := mp4MetaForTest("mdir", nil, mp4MetaItemForTest("\xa9too", 1, []byte("iTunes")), true)

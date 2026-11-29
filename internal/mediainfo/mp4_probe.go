@@ -132,18 +132,11 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 		return result
 	}
 	annexB := append(make([]byte, 0, 1<<20), track.avcParameterSets...)
-	x264Payloads := 0
 	probeBudget := mp4CodecProbeBytes
 	for _, sample := range readMP4SampleHead(reader, track, mp4SampleSizeHeadMax) {
 		probeBudget -= len(sample)
+		result.writingLibrary, result.settings = scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, result.settings)
 		converted := h264LengthPrefixedToAnnexB(sample, track.avcNALLengthSize)
-		if x264Payloads < 2 {
-			if writingLibrary, settings := findLastX264InfoLengthPrefixed(sample, track.avcNALLengthSize); writingLibrary != "" || settings != "" {
-				result.writingLibrary = writingLibrary
-				result.settings = settings
-				x264Payloads++
-			}
-		}
 		if result.timeCode == "" {
 			result.timeCode = h264TimeCodeFromAnnexB(converted, track.avcSPS)
 		}
@@ -159,7 +152,7 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 	// The fragment index supplies encoder evidence only. Fragment timing and
 	// GOP metadata do not have the sample-table contracts used above.
 	for _, span := range track.fragmentSamples {
-		if x264Payloads >= 2 || int64(span.size) > int64(probeBudget) || (avcEncoderLibrary(result.writingLibrary).name == "x264" && result.settings != "") {
+		if int64(span.size) > int64(probeBudget) {
 			break
 		}
 		sample := make([]byte, span.size)
@@ -167,11 +160,7 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 			break
 		}
 		probeBudget -= len(sample)
-		library, settings := findLastX264InfoLengthPrefixed(sample, track.avcNALLengthSize)
-		if preferAVCEncoder(result.writingLibrary, result.settings, library, settings) {
-			result.writingLibrary, result.settings = library, settings
-			x264Payloads++
-		}
+		result.writingLibrary, result.settings = scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, result.settings)
 	}
 	result.gopM, result.gopN, result.hasGOP = inferH264GOP(annexB)
 	return result

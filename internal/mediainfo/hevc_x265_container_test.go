@@ -2,6 +2,7 @@ package mediainfo
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -241,6 +242,7 @@ var hevcEncoderEvidenceCases = []struct {
 	{name: "generic only", library: "CustomTool", libName: "CustomTool", settings: "generic-value=1"},
 	{name: "x265 replacement", later: "x265 - 9.9", library: "x265 - 9.9", libName: "x265", libVersion: "9.9"},
 	{name: "same identity", later: "CustomTool", library: "CustomTool", libName: "CustomTool", settings: "generic-value=1"},
+	{name: "generic replacement", later: "NextTool - options: second=1", library: "NextTool", libName: "NextTool", settings: "second=1"},
 	{name: "x265 replacement with settings", later: "x265 - 9.9 - options: new-value=1", library: "x265 - 9.9", libName: "x265", libVersion: "9.9", settings: "new-value=1"},
 }
 
@@ -303,6 +305,19 @@ func TestMPEGTSHEVCEncoderSettingsFollowIdentityAcrossPES(t *testing.T) {
 			data = append(data, tsPacket(0x1FFF, false, nil)...)
 			assertHEVCEncoderEvidence(t, analyzedHEVCEncoderFields(t, "hevc.ts", data), test.library, test.libName, test.libVersion, test.settings)
 		})
+	}
+}
+
+func TestMPEGTSEncoderUsesLaterATEMEMessage(t *testing.T) {
+	entry := tsStream{kind: StreamVideo, format: "HEVC"}
+	for _, text := range []string{"ATEME Titan File 1", "ATEME Titan File 2"} {
+		nal := hevcUserDataSEINAL(text)
+		binary.BigEndian.PutUint64(nal[4:12], atemeUserDataUUIDHi)
+		entry.pesData = append([]byte{0, 0, 1}, nal...)
+		processPES(&entry)
+	}
+	if entry.encoder.raw != "ATEME Titan File 2" || entry.encoder.version != "2" || entry.encoding != "" {
+		t.Fatalf("encoder = %+v, settings = %q", entry.encoder, entry.encoding)
 	}
 }
 

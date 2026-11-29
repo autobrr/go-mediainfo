@@ -3237,9 +3237,7 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 	if probe.codec == "AVC" {
 		// x264 metadata is valid only in a framed user_data_unregistered SEI with
 		// the x264/eavc UUID; arbitrary ASCII in a sample is not codec metadata.
-		if writingLib, enc := findLastX264InfoLengthPrefixed(payload, probe.nalLengthSize); preferAVCEncoder(probe.writingLib, probe.encoding, writingLib, enc) {
-			probe.writingLib, probe.encoding = writingLib, enc
-		}
+		probe.writingLib, probe.encoding = scanAVCEncoderLengthPrefixed(payload, probe.nalLengthSize, probe.writingLib, probe.encoding)
 		annexB := h264LengthPrefixedToAnnexB(payload, probe.nalLengthSize)
 		if len(annexB) > 0 {
 			if probe.activeFormat == 0 {

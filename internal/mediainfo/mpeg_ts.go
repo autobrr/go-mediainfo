@@ -3655,12 +3655,15 @@ func processPES(entry *tsStream) {
 		if entry.hevcHDR.timeCode == "" && hdr.timeCode != "" {
 			entry.hevcHDR.timeCode = hdr.timeCode
 		}
-		if library := hevcEncoderLibrary(hdr); library.raw != "" && (entry.encoder.raw == "" || hdr.x265Seen && entry.encoder.name != "x265") {
-			// Settings belong to the identity that supplied them.
-			entry.encoder = library
-			entry.encoding = hdr.x265Settings
-		} else if library.raw == entry.encoder.raw && entry.encoding == "" {
-			entry.encoding = hdr.x265Settings
+		if library := hevcEncoderLibrary(hdr); library.raw != "" {
+			if library.raw == entry.encoder.raw {
+				if hdr.x265Settings != "" && (entry.encoding == "" || entry.encoder.name != "x265") {
+					entry.encoding = hdr.x265Settings
+				}
+			} else if entry.encoder.name != "x265" {
+				// Settings belong to the identity that supplied them.
+				entry.encoder, entry.encoding = library, hdr.x265Settings
+			}
 		}
 
 		if ok {
@@ -3759,19 +3762,19 @@ func processPES(entry *tsStream) {
 			}
 		}
 	}
-	if entry.kind == StreamVideo && entry.format == "AVC" && (entry.encoder.name != "x264" || entry.encoding == "") && len(entry.pesData) > 0 {
-		writingLib, encoding := findX264InfoAnnexB(entry.pesData)
-		if preferAVCEncoder(entry.encoder.raw, entry.encoding, writingLib, encoding) {
+	if entry.kind == StreamVideo && entry.format == "AVC" && len(entry.pesData) > 0 {
+		writingLib, encoding := scanAVCEncoderAnnexB(entry.pesData, entry.encoder.raw, entry.encoding)
+		if writingLib != entry.encoder.raw || encoding != entry.encoding {
 			entry.encoder = avcEncoderLibrary(writingLib)
 			entry.encoding = encoding
-		}
-		if entry.encoder.name == "x264" && entry.encoding != "" {
-			// Prefer x264 signaled GOP over heuristics. MediaInfo's GOP N matches keyint on common streams.
-			if n, ok := findX264Keyint(entry.encoding); ok {
-				entry.h264GOPN = n
-			}
-			if b, ok := findX264Bframes(entry.encoding); ok {
-				entry.h264GOPM = b + 1
+			if entry.encoder.name == "x264" && entry.encoding != "" {
+				// Prefer x264 signaled GOP over heuristics.
+				if n, ok := findX264Keyint(entry.encoding); ok {
+					entry.h264GOPN = n
+				}
+				if b, ok := findX264Bframes(entry.encoding); ok {
+					entry.h264GOPM = b + 1
+				}
 			}
 		}
 	}

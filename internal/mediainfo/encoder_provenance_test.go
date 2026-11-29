@@ -61,6 +61,8 @@ func TestVorbisEncoderLibraryInterpretation(t *testing.T) {
 		{"BS; Lancer test [20250308]", StreamAudio, "Lancer", "20250308", "2025-03-08"},
 		{"Other Vendor 3.2 20250308", StreamAudio, "Other Vendor", "3.2", "2025-03-08"},
 		{"café20250101", StreamAudio, "", "", ""},
+		{"Vendor I 令和06年春季", StreamAudio, "Vendor", "令和06年春季", "令和06年春季"},
+		{"Vendor I 20250308 édition", StreamAudio, "Vendor", "édition", "2025-03-08"},
 		{"Opaque vendor", StreamVideo, "", "", ""},
 		{"Xiph.Org libVorbis I 20050304", StreamVideo, "", "", ""},
 	} {
@@ -225,15 +227,19 @@ func TestMatroskaEncoderTagProvenance(t *testing.T) {
 }
 
 func TestMatroskaWritingApplicationRawSource(t *testing.T) {
-	report := Report{General: Stream{Kind: StreamGeneral}}
-	replaceCanonicalSeedFill(&report.General, "Format", "Matroska", "Format", "Matroska")
-	replaceCanonicalSeedFill(&report.General, "Encoded_Application", "mkvmerge v89.0", "Writing application", "mkvmerge v89.0")
-	replaceCanonicalSeedFill(&report.General, "Encoded_Application_Name", "mkvmerge", "", "")
-	replaceCanonicalSeedFill(&report.General, "Encoded_Application_Version", "89.0", "", "")
-	refreshCanonicalCompatibilitySnapshot(&report.General)
-	attachCanonicalStore(&report)
+	const app = " mkvmerge v89.0  "
+	segment := append(buildMatroskaElement(mkvIDInfo, buildMatroskaElement(mkvIDWritingApp, []byte(app))), buildMatroskaVideoTrackWithUID(42)...)
+	path := filepath.Join(t.TempDir(), "application.mkv")
+	file := append(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaElement(mkvIDSegment, segment)...)
+	if err := os.WriteFile(path, file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw := RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"})
-	assertMatroskaTextRow(t, raw, "Encoded_Application/String", "mkvmerge v89.0")
+	assertMatroskaTextRow(t, raw, "Encoded_Application/String", app)
 	if got := RenderJSON([]Report{report}); !strings.Contains(got, `"Encoded_Application_Version":"89.0"`) {
 		t.Fatalf("missing split application version: %s", got)
 	}
@@ -416,7 +422,7 @@ func TestMP4VisualCompressorIsNotEncoderEvidence(t *testing.T) {
 	}
 }
 
-func TestMatroskaReadsLateAudioEncoderSettings(t *testing.T) {
+func TestMatroskaReadsLateEncoderTagsInSegmentOrder(t *testing.T) {
 	const uid = 42
 	entry := slices.Concat(
 		buildMatroskaElement(mkvIDTrackType, []byte{2}),
@@ -434,11 +440,25 @@ func TestMatroskaReadsLateAudioEncoderSettings(t *testing.T) {
 		buildMatroskaEncoderTag(0, "GeneralTool", ""),
 	))
 	head := slices.Concat(info, buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, entry)), headTags)
-	tail := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(uid, "", "opus-settings"))
+	earlyTrack := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(uid, "EarlyTool", "early-settings"))
+	nestedTags := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(uid, "NestedTool", "nested-settings"))
+	nested := buildMatroskaElement(0xEC, nestedTags)
 	for _, gap := range []int64{17 << 20, 33 << 20} {
+		tail := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(uid, "", "opus-settings"))
+		beforeGap := head
+		wantLibrary := "Lavf60.3.100" // encoder recorded by the earlier stats tag
+		if gap == 17<<20 {
+			beforeGap = slices.Concat(head, earlyTrack)
+			tail = buildMatroskaElement(mkvIDTags, slices.Concat(
+				buildMatroskaEncoderTag(0, "LateGeneral", "general-settings"),
+				buildMatroskaEncoderTag(uid, "LateTool", "opus-settings"),
+			))
+			wantLibrary = "LateTool"
+		}
+		tail = append(tail, nested...)
 		voidHeader := append(buildMatroskaID(0xEC), buildMatroskaSize(uint64(gap))...)
-		size := uint64(len(head)+len(voidHeader)+len(tail)) + uint64(gap)
-		start := slices.Concat(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaID(mkvIDSegment), buildMatroskaSize(size), head, voidHeader)
+		size := uint64(len(beforeGap)+len(voidHeader)+len(tail)) + uint64(gap)
+		start := slices.Concat(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaID(mkvIDSegment), buildMatroskaSize(size), beforeGap, voidHeader)
 		path := filepath.Join(t.TempDir(), "late-opus-settings.mkv")
 		f, err := os.Create(path)
 		if err != nil {
@@ -460,6 +480,15 @@ func TestMatroskaReadsLateAudioEncoderSettings(t *testing.T) {
 		track := renderedJSONTrack(t, []Report{report}, StreamAudio)
 		if got := track["Encoded_Library_Settings"]; got != "opus-settings" {
 			t.Errorf("gap %d: settings = %v, want opus-settings", gap, got)
+		}
+		if got := track["Encoded_Library"]; got != wantLibrary {
+			t.Errorf("gap %d: library = %v, want %v", gap, got, wantLibrary)
+		}
+		if gap == 17<<20 {
+			general := renderedJSONTrack(t, []Report{report}, StreamGeneral)
+			if general["Encoded_Library"] != "LateGeneral" || general["Encoded_Library_Settings"] != "general-settings" {
+				t.Errorf("late General tags missing: %v", general)
+			}
 		}
 	}
 }

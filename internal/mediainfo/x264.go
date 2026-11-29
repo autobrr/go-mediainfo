@@ -79,7 +79,7 @@ func preferAVCEncoder(currentLibrary, currentSettings, library, settings string)
 		return false
 	}
 	if library == currentLibrary {
-		return currentSettings == "" && settings != ""
+		return settings != "" && settings != currentSettings
 	}
 	// A recognized x264 identity can supersede a provisional generic SEI.
 	return currentLibrary == "" || (avcEncoderLibrary(library).name == "x264" && avcEncoderLibrary(currentLibrary).name != "x264")
@@ -126,36 +126,22 @@ func scanSEIPayloads(rbsp []byte, visit func(payloadType int, payload []byte) bo
 	return true
 }
 
-// findX264InfoAnnexB extracts x264's unregistered SEI payload without mixing
-// adjacent encoded bytes into the null-terminated options string.
-func findX264InfoAnnexB(data []byte) (string, string) {
-	var writingLibrary, encoding string
+// scanAVCEncoderAnnexB merges encoder SEI messages in a bounded Annex B buffer
+// with the preceding evidence from the same stream.
+func scanAVCEncoderAnnexB(data []byte, library, settings string) (string, string) {
 	scanAnnexBNALs(data, func(nal []byte) bool {
-		if len(nal) == 0 || nal[0]&0x1F != 6 {
-			return true
-		}
-		rbsp := nalToRBSP(trimH264NALTrailingZeroes(nal))
-		return scanSEIPayloads(rbsp, func(payloadType int, payload []byte) bool {
-			if payloadType == 5 && len(payload) > 16 {
-				library, settings := findX264InfoSEIPayload(payload)
-				if preferAVCEncoder(writingLibrary, encoding, library, settings) {
-					writingLibrary, encoding = library, settings
-				}
-			}
-			return true
-		})
+		library, settings = scanAVCEncoderNAL(nal, library, settings)
+		return true
 	})
-	return writingLibrary, encoding
+	return library, settings
 }
 
-// findLastX264InfoLengthPrefixed validates MP4 AVC NAL framing before reading
-// x264 user_data_unregistered SEI. This keeps non-SEI marker bytes inert while
-// retaining the complete SEI payload rather than the abbreviated Annex-B probe.
-func findLastX264InfoLengthPrefixed(data []byte, lengthSize int) (string, string) {
+// scanAVCEncoderLengthPrefixed validates NAL framing before merging encoder SEI
+// messages with the preceding evidence from the same track.
+func scanAVCEncoderLengthPrefixed(data []byte, lengthSize int, library, settings string) (string, string) {
 	if lengthSize < 1 || lengthSize > 4 {
-		return "", ""
+		return library, settings
 	}
-	var writingLibrary, encoding string
 	for pos := 0; pos+lengthSize <= len(data); {
 		size := 0
 		for i := range lengthSize {
@@ -167,20 +153,25 @@ func findLastX264InfoLengthPrefixed(data []byte, lengthSize int) (string, string
 		}
 		nal := data[pos : pos+size]
 		pos += size
-		if len(nal) == 0 || nal[0]&0x1F != 6 {
-			continue
-		}
-		rbsp := nalToRBSP(trimH264NALTrailingZeroes(nal))
-		scanSEIPayloads(rbsp, func(payloadType int, payload []byte) bool {
-			if payloadType == 5 && len(payload) > 16 {
-				if library, settings := findX264InfoSEIPayload(payload); library != "" {
-					writingLibrary, encoding = library, settings
-				}
-			}
-			return true
-		})
+		library, settings = scanAVCEncoderNAL(nal, library, settings)
 	}
-	return writingLibrary, encoding
+	return library, settings
+}
+
+func scanAVCEncoderNAL(nal []byte, library, settings string) (string, string) {
+	if len(nal) == 0 || nal[0]&0x1F != 6 {
+		return library, settings
+	}
+	rbsp := nalToRBSP(trimH264NALTrailingZeroes(nal))
+	scanSEIPayloads(rbsp, func(payloadType int, payload []byte) bool {
+		if payloadType == 5 {
+			if nextLibrary, nextSettings := findX264InfoSEIPayload(payload); preferAVCEncoder(library, settings, nextLibrary, nextSettings) {
+				library, settings = nextLibrary, nextSettings
+			}
+		}
+		return true
+	})
+	return library, settings
 }
 
 func findX264Bitrate(encoding string) (float64, bool) {

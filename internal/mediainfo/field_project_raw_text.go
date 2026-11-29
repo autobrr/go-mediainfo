@@ -151,7 +151,7 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 				value = firstNonEmpty(library, entry.Value.Text)
 			case "Encoded_Application/String":
 				if generalFormat == "Matroska" {
-					value = entry.Value.Text
+					value = firstNonEmpty(structured["Encoded_Application"], entry.Value.Text)
 				}
 			}
 			if known && value == "" {
