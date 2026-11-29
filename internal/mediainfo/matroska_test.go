@@ -937,8 +937,9 @@ func TestParseMatroskaLanguageOnlyTagsFromHeadAndTailWindows(t *testing.T) {
 }
 
 func TestParseMatroskaReadsIndexedTagsInSegmentOrder(t *testing.T) {
-	for name, chained := range map[string]bool{"initial SeekHead": false, "linked SeekHead": true} {
-		t.Run(name, func(t *testing.T) {
+	for _, mode := range []string{"direct", "linked", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			chained := mode != "direct"
 			const firstPosition = 8 << 20
 			const middlePosition = 12 << 20
 			const indexPosition = 17 << 20
@@ -952,7 +953,12 @@ func TestParseMatroskaReadsIndexedTagsInSegmentOrder(t *testing.T) {
 			segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7)...)
 			seekEntries := append(buildMatroskaSeekEntryForTest(mkvIDTags, tagPosition), buildMatroskaSeekEntryForTest(mkvIDTags, firstPosition)...)
 			if chained {
-				segment = append(segment, buildMatroskaElement(mkvIDSeekHead, buildMatroskaSeekEntryForTest(mkvIDSeekHead, indexPosition))...)
+				link := buildMatroskaSeekEntryForTest(mkvIDSeekHead, indexPosition)
+				if mode == "mixed" {
+					link = append(link, buildMatroskaSeekEntryForTest(mkvIDTags, firstPosition)...)
+					seekEntries = buildMatroskaSeekEntryForTest(mkvIDTags, tagPosition)
+				}
+				segment = append(segment, buildMatroskaElement(mkvIDSeekHead, link)...)
 			} else {
 				segment = append(segment, buildMatroskaElement(mkvIDSeekHead, seekEntries)...)
 			}
@@ -993,6 +999,26 @@ func TestParseMatroskaReadsIndexedTagsInSegmentOrder(t *testing.T) {
 				t.Fatalf("late tag supplies duration = %v, want %v", got, !chained)
 			}
 		})
+	}
+}
+
+func TestParseMatroskaReadsIndexedTagsAfterUnknownSizedCluster(t *testing.T) {
+	const tagPosition = 2 << 20
+	segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7)...)
+	index := buildMatroskaSeekEntryForTest(mkvIDTags, tagPosition)
+	segment = append(segment, buildMatroskaElement(mkvIDSeekHead, index)...)
+	segment = append(append(segment, buildMatroskaID(mkvIDCluster)...), 0xFF)
+	segment = padMatroskaSegmentForTest(t, segment, tagPosition)
+	segment = append(segment, buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(7, "IndexedTool", ""))...)
+	segment = padMatroskaSegmentForTest(t, segment, 6<<20)
+	file := append(append(buildMatroskaID(mkvIDSegment), 0xFF), segment...)
+
+	info, ok := ParseMatroskaWithOptions(bytes.NewReader(file), int64(len(file)), defaultAnalyzeOptions())
+	if !ok || len(info.Tracks) != 1 {
+		t.Fatalf("parse failed: ok=%v tracks=%d", ok, len(info.Tracks))
+	}
+	if got := info.Tracks[0].JSON["Encoded_Library"]; got != "IndexedTool" {
+		t.Fatalf("indexed encoder = %q, want IndexedTool", got)
 	}
 }
 
@@ -1051,7 +1077,7 @@ func TestParseMatroskaTailScanIncludesMissingPerTrackEncoderSettings(t *testing.
 	}
 }
 
-func TestParseMatroskaRejectsShortTagPayloadRead(t *testing.T) {
+func TestParseMatroskaHandlesShortIndexedTagPayloadReads(t *testing.T) {
 	const tagPosition = 18 << 20
 	segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7)...)
 	segment = append(segment, buildMatroskaElement(mkvIDSeekHead, buildMatroskaSeekEntryForTest(mkvIDTags, tagPosition))...)
@@ -1067,13 +1093,37 @@ func TestParseMatroskaRejectsShortTagPayloadRead(t *testing.T) {
 	file = append(file, segment...)
 	reader := shortAtReader{ReaderAt: bytes.NewReader(file), offset: int64(len(buildMatroskaID(mkvIDSegment)) + 1 + tagPayloadPosition)}
 
-	info, ok := ParseMatroskaWithOptions(reader, int64(len(file)), defaultAnalyzeOptions())
-	if !ok || len(info.Tracks) != 1 {
-		t.Fatalf("parse failed: ok=%v tracks=%d", ok, len(info.Tracks))
+	for _, tc := range []struct {
+		name     string
+		source   io.ReaderAt
+		language string
+	}{
+		{"persistent", reader, ""},
+		{"transient", &shortOnceAtReader{shortAtReader: reader}, "ja"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, ok := ParseMatroskaWithOptions(tc.source, int64(len(file)), defaultAnalyzeOptions())
+			if !ok || len(info.Tracks) != 1 {
+				t.Fatalf("parse failed: ok=%v tracks=%d", ok, len(info.Tracks))
+			}
+			if got := info.Tracks[0].JSON["Language"]; got != tc.language {
+				t.Fatalf("tag language = %q, want %q", got, tc.language)
+			}
+		})
 	}
-	if got := info.Tracks[0].JSON["Language"]; got != "" {
-		t.Fatalf("partial zero-padded Tags published language %q", got)
+}
+
+type shortOnceAtReader struct {
+	shortAtReader
+	failed bool
+}
+
+func (r *shortOnceAtReader) ReadAt(p []byte, off int64) (int, error) {
+	if off == r.offset && !r.failed {
+		r.failed = true
+		return r.shortAtReader.ReadAt(p, off)
 	}
+	return r.ReaderAt.ReadAt(p, off)
 }
 
 func TestParseMatroskaTagStatsWithoutDate(t *testing.T) {

@@ -26,10 +26,17 @@ var vorbisLibraries = func() map[string]encoderLibrary {
 }()
 
 func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
-	if int64(len(vendor)) > embeddedAssetMaxStringBytes || (kind != StreamAudio && strings.HasPrefix(vendor, "Xiph.Org libVorbis")) {
+	if int64(len(vendor)) > embeddedAssetMaxStringBytes {
 		return encoderLibrary{}
 	}
 	vendor = sanitizeMatroskaTagValue(vendor)
+	if kind != StreamAudio && strings.HasPrefix(vendor, "Xiph.Org libVorbis") {
+		const defaultVendor = "Xiph.Org libVorbis I "
+		if len(vendor) == len(defaultVendor)+8 && strings.HasPrefix(vendor, defaultVendor) && hasVorbisVendorDateSuffix(vendor) {
+			return encoderLibrary{}
+		}
+		return encoderLibrary{raw: vendor}
+	}
 	library := vorbisLibraries[strings.ReplaceAll(vendor, ";", "")]
 	library.raw = vendor
 	if library.version == "" {
@@ -68,9 +75,11 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 			library.version = library.date
 		}
 		if utf8.RuneCountInString(library.date) == 8 {
-			date := library.date
-			yearEnd, monthEnd := vorbisTextOffset(date, 4), vorbisTextOffset(date, 6)
-			library.date = date[:yearEnd] + "-" + date[yearEnd:monthEnd] + "-" + date[monthEnd:]
+			date, err := time.Parse("20060102", library.date)
+			library.date = ""
+			if err == nil {
+				library.date = date.Format(time.DateOnly)
+			}
 		}
 	}
 	switch {

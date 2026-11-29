@@ -64,6 +64,9 @@ func TestScanAVCEncoderLengthPrefixedValidatesNALType(t *testing.T) {
 }
 
 func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
+	if !preferAVCEncoder("GenericTool", "", "x264", "") {
+		t.Fatal("generic SEI outranked the name-only x264 identity")
+	}
 	for _, test := range []struct {
 		name    string
 		headers []string
@@ -72,6 +75,7 @@ func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
 	}{
 		{"later empty options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165"}, "bitrate=5000", "bitrate=5000"},
 		{"duplicate generic messages", []string{"GenericTool", "GenericTool", "x264 - core 165 - options: bitrate=5000"}, "bitrate=5000", "bitrate=5000"},
+		{"name-only x264 can be enriched", []string{"x264", "x264 - core 165 - options: bitrate=5000"}, "bitrate=5000", "bitrate=5000"},
 		{"new options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165 - options: bitrate=6000"}, "bitrate=6000", "bitrate=6000"},
 		{"MP4 pair followed by a third sample", []string{
 			"x264 - core 165 - options: crf=35.0",

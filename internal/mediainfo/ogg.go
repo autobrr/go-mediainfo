@@ -525,10 +525,10 @@ func fillOggLibrary(store *fieldStore, ref streamRef, format, vendor string) {
 	switch format {
 	case "Vorbis":
 		library = vorbisEncoderLibrary(vendor, StreamAudio)
+	case "Opus":
+		library = vorbisEncoderLibrary(strings.TrimSpace(vendor), StreamAudio)
 	case "Theora":
 		library = vorbisEncoderLibrary(vendor, StreamVideo)
-	case "Opus":
-		library.raw = strings.TrimSpace(vendor)
 	}
 	if library.raw != "" {
 		store.Fill(ref, "Encoded_Library", library.raw, fillReplace)

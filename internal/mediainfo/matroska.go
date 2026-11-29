@@ -165,6 +165,7 @@ type MatroskaInfo struct {
 	SegmentSize    int64
 	TimecodeScale  uint64
 	durationPrec   int
+	segmentHeadEnd int
 	tagStats       map[uint64]matroskaTagStats
 	generalTags    map[string]string
 	scopedTags     matroskaScopedTags
@@ -1011,6 +1012,7 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		dataEnd := len(buf)
 		if completeElement {
 			dataEnd = dataStart + int(size)
+			info.segmentHeadEnd = dataEnd
 		}
 		if id == mkvIDInfo {
 			if segInfo, ok := parseMatroskaInfo(buf[dataStart:dataEnd]); ok {
@@ -3645,7 +3647,7 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 	const headWindow = 16 << 20
 	const tailWindow = 32 << 20
 	segmentEnd := info.SegmentOffset + info.SegmentSize
-	parsedThrough := int64(len(head))
+	parsedThrough := info.SegmentOffset + int64(info.segmentHeadEnd)
 	tailStart := segmentEnd - tailWindow
 	budget := uint64(maxEBMLElementReadBytes)
 	encodedDate := findField(info.General, "Encoded date")
@@ -3671,14 +3673,26 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 		return id, size, start
 	}
 
-	readTags := func(start int64, size uint64, trustedStats bool) {
+	readTags := func(start int64, size uint64, trustedStats, indexed bool) {
 		if size == 0 || size > budget {
 			return
 		}
 		budget -= size
-		payload := make([]byte, size)
-		if n, err := r.ReadAt(payload, start); n != len(payload) || (err != nil && err != io.EOF) {
-			return
+		end := start + int64(size)
+		var payload []byte
+		if end <= int64(len(head)) {
+			payload = head[start:end]
+		} else {
+			payload = make([]byte, size)
+			n, err := r.ReadAt(payload, start)
+			if indexed && (n != len(payload) || (err != nil && err != io.EOF)) && size <= budget {
+				// Retry only the validated extent, with the same aggregate I/O budget.
+				budget -= size
+				n, err = r.ReadAt(payload, start)
+			}
+			if n != len(payload) || (err != nil && err != io.EOF) {
+				return
+			}
 		}
 		_, _, langs, stats, general, scoped := parseMatroskaTags(payload, encodedDate, writingApp)
 		applyMatroskaTagLanguages(info.Tracks, langs)
@@ -3709,10 +3723,12 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 	if segmentEnd > parsedThrough {
 		// SeekHead indexes all Tags elements in a conforming Segment. Validate
 		// each declared offset before relying on the index and apply in file order.
-		positions := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDTags)
-		directIndex := len(positions) > 0
-		if !directIndex {
-			links := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDSeekHead)
+		direct := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDTags)
+		slices.Sort(direct)
+		positions := direct
+		links := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDSeekHead)
+		if len(links) > 0 {
+			positions = slices.Clone(direct)
 			const maxLinkedSeekHeads = 32
 			seen := make(map[uint64]bool)
 			remaining := uint64(mkvMaxScan)
@@ -3729,7 +3745,7 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 				remaining -= size
 				end := start + int64(size)
 				var index []byte
-				if end <= parsedThrough {
+				if end <= int64(len(head)) {
 					index = head[start:end]
 				} else {
 					index = make([]byte, size)
@@ -3744,8 +3760,9 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 		slices.Sort(positions)
 		positions = slices.Compact(positions)
 		type tagExtent struct {
-			start int64
-			size  uint64
+			start       int64
+			size        uint64
+			directIndex bool
 		}
 		extents := make([]tagExtent, 0, min(len(positions), maxHeaders))
 		for _, offset := range positions[:min(len(positions), maxHeaders)] {
@@ -3757,15 +3774,16 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 			if id != mkvIDTags || size == 0 || size == unknownVintSize {
 				break
 			}
-			extents = append(extents, tagExtent{start, size})
+			_, directIndex := slices.BinarySearch(direct, offset)
+			extents = append(extents, tagExtent{start, size, directIndex})
 		}
 		if len(extents) > 0 && len(extents) == len(positions) {
 			for _, extent := range extents {
 				end := extent.start + int64(extent.size)
 				// Linked indexes accelerate the fallback with the same
 				// windows and numeric authority as the Segment walk.
-				if end > parsedThrough && (directIndex || end <= headWindow || extent.start >= tailStart) {
-					readTags(extent.start, extent.size, directIndex || end <= headWindow)
+				if end > parsedThrough && (extent.directIndex || end <= headWindow || extent.start >= tailStart) {
+					readTags(extent.start, extent.size, extent.directIndex || end <= headWindow, true)
 				}
 			}
 			return
@@ -3807,7 +3825,7 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 			return n != len(window) || (err != nil && err != io.EOF) || mayContainTags(window, start)
 		}
 		if !readWindow(tailStart-headerOverlap, segmentEnd) {
-			headStart := max(info.SegmentOffset, parsedThrough-headerOverlap)
+			headStart := max(info.SegmentOffset, int64(len(head))-headerOverlap)
 			if !mayContainTags(head[info.SegmentOffset:], info.SegmentOffset) && !readWindow(headStart, headWindow) {
 				return
 			}
@@ -3836,7 +3854,7 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 		}
 		pos = start + int64(size)
 		if id == mkvIDTags && pos > parsedThrough && (pos <= headWindow || start >= tailStart) {
-			readTags(start, size, pos <= headWindow)
+			readTags(start, size, pos <= headWindow, false)
 		}
 	}
 }
@@ -4667,14 +4685,7 @@ func mergeMatroskaTailTagStats(head, tail map[uint64]matroskaTagStats) map[uint6
 	}
 	for uid, stat := range tail {
 		current, exists := head[uid]
-		if !exists {
-			if stat.hasSource || stat.hasSourceID {
-				head[uid] = stat
-			}
-			continue
-		}
-		if !current.trusted && (stat.hasSource || stat.hasSourceID) {
-			head[uid] = stat
+		if !exists && !stat.hasSource && !stat.hasSourceID {
 			continue
 		}
 		mergeMatroskaTagStats(&current, matroskaTagStats{

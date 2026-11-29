@@ -551,7 +551,7 @@ func parseFLACVorbisComment(buf []byte) (string, []flacTagKV) {
 // members of a LANGUAGE list before normalizing its individual members.
 func parseVorbisCommentPairs(buf []byte) (string, []flacTagKV) {
 	out := []flacTagKV{}
-	if len(buf) < 8 {
+	if len(buf) < 4 {
 		return "", out
 	}
 	rd := buf

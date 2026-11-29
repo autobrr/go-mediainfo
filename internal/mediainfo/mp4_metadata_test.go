@@ -485,6 +485,26 @@ func TestMP4SoftwareAtomsFollowTraversal(t *testing.T) {
 	}
 }
 
+func TestMP4SoftwareTextUsesDeclaredEncodingAndFraming(t *testing.T) {
+	const japaneseTool = "\u3042"
+	var app strings.Builder
+	var budget embeddedAssetBudget
+	item := mp4MetaItemForTest("\xa9swr", 3, []byte{0x82, 0xa0})
+	parseMP4MetaWritingApp(mp4MetaForTest("mdir", nil, item, true), &app, &budget)
+	if app.String() != japaneseTool || budget.stringBytes != int64(len(japaneseTool)) {
+		t.Fatalf("Shift-JIS software = %q, charged %d", app.String(), budget.stringBytes)
+	}
+	for name, payload := range map[string][]byte{
+		"header-inclusive": {0, 4, 0, 0, 0, 8, 0, 0, 'T', 'o', 'o', 'l'},
+		"legacy localized": {0, 4, 0, 0, 'T', 'o', 'o', 'l'},
+		"legacy wide":      {0, 0, 0, 4, 'T', 'o', 'o', 'l'},
+	} {
+		if got := parseQuickTimeSoftwareText(payload); got != "Tool" {
+			t.Errorf("%s software = %q, want Tool", name, got)
+		}
+	}
+}
+
 func TestMP4SoftwareItemRetainsOrderedDataWithinBudget(t *testing.T) {
 	for _, name := range []string{"\xa9too", "\xa9swr"} {
 		for _, tc := range []struct {

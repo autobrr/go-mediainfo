@@ -81,8 +81,12 @@ func preferAVCEncoder(currentLibrary, currentSettings, library, settings string)
 	if library == currentLibrary {
 		return settings != "" && settings != currentSettings
 	}
-	// A recognized x264 identity can supersede a provisional generic SEI.
-	return currentLibrary == "" || (avcEncoderLibrary(library).name == "x264" && avcEncoderLibrary(currentLibrary).name != "x264")
+	if currentLibrary == "" {
+		return true
+	}
+	// Keep x264 precedence over generic SEI and let its version enrich a name-only result.
+	current, next := avcEncoderLibrary(currentLibrary), avcEncoderLibrary(library)
+	return next.name == "x264" && (current.name != "x264" || (current.version == "" && next.version != ""))
 }
 
 func trimH264NALTrailingZeroes(nal []byte) []byte {

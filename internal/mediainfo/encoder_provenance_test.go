@@ -17,6 +17,7 @@ func TestMatroskaTheoraEncoderVendor(t *testing.T) {
 	}{
 		{"Xiph.Org libTheora I 20081020 3 2 1", "libTheora 3.2.1 (2008-10-20)"},
 		{"unrecognized vendor", "unrecognized vendor"},
+		{"Xiph.Org libVorbis-compatible Theora by Acme", "Xiph.Org libVorbis-compatible Theora by Acme"},
 	} {
 		ident := append([]byte("\x80theora"), make([]byte, 270)...)
 		comment := binary.LittleEndian.AppendUint32([]byte("\x81theora"), uint32(len(test.vendor)))
@@ -47,6 +48,17 @@ func TestMatroskaTheoraEncoderVendor(t *testing.T) {
 	}
 }
 
+func TestMatroskaVorbisPrivateKeepsCompleteVendor(t *testing.T) {
+	ident := append([]byte("\x01vorbis"), make([]byte, 23)...)
+	comment := binary.LittleEndian.AppendUint32([]byte("\x03vorbis"), 3)
+	comment = append(comment, "abc"...)
+	private := append([]byte{2, byte(len(ident)), byte(len(comment))}, ident...)
+	private = append(private, comment...)
+	if got, ok := parseMatroskaVorbisPrivate(private); !ok || got.vendor != "abc" {
+		t.Fatalf("vendor = %q, ok = %v", got.vendor, ok)
+	}
+}
+
 func TestVorbisEncoderLibraryInterpretation(t *testing.T) {
 	for _, test := range []struct {
 		raw                 string
@@ -63,12 +75,15 @@ func TestVorbisEncoderLibraryInterpretation(t *testing.T) {
 		{"café20250101", StreamAudio, "", "", ""},
 		{"Vendor I 令和06年春季", StreamAudio, "Vendor", "令和06年春季", "令和06年春季"},
 		{"Vendor I 20250308 édition", StreamAudio, "Vendor", "édition", "2025-03-08"},
+		{"Acme I firmware", StreamAudio, "Acme", "firmware", ""},
+		{"Acme I 20230230", StreamAudio, "Acme", "20230230", ""},
+		{"Acme Opus 1.3 20240229", StreamAudio, "Acme Opus", "1.3", "2024-02-29"},
 		{"Opaque vendor", StreamVideo, "", "", ""},
 		{"Xiph.Org libVorbis I 20050304", StreamVideo, "", "", ""},
 	} {
 		got := vorbisEncoderLibrary(test.raw, test.kind)
 		want := encoderLibrary{raw: test.raw, name: test.name, version: test.version, date: test.date}
-		if test.kind == StreamVideo && strings.HasPrefix(test.raw, "Xiph.Org libVorbis") {
+		if test.kind == StreamVideo && test.raw == "Xiph.Org libVorbis I 20050304" {
 			want.raw = ""
 		}
 		if got != want {
@@ -113,23 +128,38 @@ func TestEncoderLibraryReportPresentation(t *testing.T) {
 	}
 }
 
-func TestOpaqueCodecLibrariesPreserveRecordedText(t *testing.T) {
-	const vendor = "libopus 1.5.2"
+func analyzeOggOpusVendorForTest(t *testing.T, vendor string) Report {
+	t.Helper()
 	head := make([]byte, 19)
 	copy(head, "OpusHead")
 	head[8], head[9] = 1, 2
 	comment := binary.LittleEndian.AppendUint32([]byte("OpusTags"), uint32(len(vendor)))
 	comment = binary.LittleEndian.AppendUint32(append(comment, vendor...), 0)
-	data := buildOggPageForTest(7, 2, 0, head)
-	data = append(data, buildOggPageForTest(7, 0, 0, comment)...)
+	data := append(buildOggPageForTest(7, 2, 0, head), buildOggPageForTest(7, 0, 0, comment)...)
 	path := filepath.Join(t.TempDir(), "vendor.opus")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	opus, err := AnalyzeFile(path)
+	report, err := AnalyzeFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return report
+}
+
+func TestOggOpusVendorRetainsSupportedComponents(t *testing.T) {
+	const vendor = "Acme Opus 1.3 20240229"
+	report := analyzeOggOpusVendorForTest(t, vendor)
+	track := renderedJSONTrack(t, []Report{report}, StreamAudio)
+	assertEncoderLibraryComponents(t, track, vendor, "Acme Opus", "1.3")
+	if got := track["Encoded_Library_Date"]; got != "2024-02-29" {
+		t.Fatalf("vendor date = %q", got)
+	}
+}
+
+func TestOpaqueCodecLibrariesPreserveRecordedText(t *testing.T) {
+	const vendor = "libopus 1.5.2"
+	opus := analyzeOggOpusVendorForTest(t, vendor)
 	divx := canonicalAVIVideoStream(&aviStream{writingLib: "DivX412"}, aviMainHeader{}, 0)
 	for _, test := range []struct {
 		report Report

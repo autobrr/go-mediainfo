@@ -211,6 +211,18 @@ func TestMPEGVideoEncoderUserDataContinuesAcrossPackets(t *testing.T) {
 	}
 }
 
+func TestMPEGVideoStreamReadsEncoderAtEOF(t *testing.T) {
+	const library = "encoded by TMPGEnc (ver. 7.2)"
+	var parser mpeg2VideoParser
+	input := strings.NewReader("\x00\x00\x01\xb3\x00\x00\x01\xb2" + library)
+	if _, ok := parseMPEGVideoStream(input, &parser); !ok {
+		t.Fatal("parse failed")
+	}
+	if got := parser.finalize().EncodedLibrary; got != library {
+		t.Fatalf("library = %q, want %q", got, library)
+	}
+}
+
 func TestMPEGVideoEncoderUserDataKeepsAcceptedLibrary(t *testing.T) {
 	const full = "encoded by TMPGEnc (ver. 7.2)"
 	tests := []struct {

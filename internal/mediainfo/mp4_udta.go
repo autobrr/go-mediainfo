@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/japanese"
 )
 
 func parseMP4WritingApp(udta []byte, app *strings.Builder, budget *embeddedAssetBudget) {
@@ -57,9 +59,17 @@ func parseMP4SoftwareItem(item []byte, app *strings.Builder, budget *embeddedAss
 		if typ != "data" || len(data) <= 8 || int64(len(data)-8) > embeddedAssetMaxStringBytes {
 			continue
 		}
-		switch binary.BigEndian.Uint32(data[:4]) {
+		switch kind := binary.BigEndian.Uint32(data[:4]); kind {
 		case 0, 1, 3:
-			value := decodeQuickTimeSoftwareText(data[8:])
+			raw := data[8:]
+			if kind == 3 {
+				var err error
+				raw, err = japanese.ShiftJIS.NewDecoder().Bytes(raw)
+				if err != nil {
+					continue
+				}
+			}
+			value := decodeQuickTimeSoftwareText(raw)
 			if value == "" || value == app.String() {
 				continue
 			}
@@ -84,21 +94,38 @@ func parseQuickTimeSoftwareText(payload []byte) string {
 	if !wideSize && binary.BigEndian.Uint16(payload) == 0 {
 		return ""
 	}
-	for len(payload) >= 4 {
-		size = int64(binary.BigEndian.Uint16(payload))
-		if wideSize {
-			size = int64(binary.BigEndian.Uint32(payload))
+	read := func(payload []byte, includesHeader bool) (string, bool) {
+		var first string
+		for len(payload) >= 4 {
+			size := int64(binary.BigEndian.Uint16(payload))
+			if wideSize {
+				size = int64(binary.BigEndian.Uint32(payload))
+			} else if includesHeader {
+				size -= 4
+			}
+			payload = payload[4:]
+			if size < 0 || size > int64(len(payload)) || size > embeddedAssetMaxStringBytes {
+				return first, false
+			}
+			if first == "" {
+				first = decodeQuickTimeSoftwareText(payload[:size])
+				if first != "" && wideSize {
+					return first, true
+				}
+			}
+			payload = payload[size:]
 		}
-		payload = payload[4:]
-		if size > int64(len(payload)) || size > embeddedAssetMaxStringBytes {
-			return ""
-		}
-		if value := decodeQuickTimeSoftwareText(payload[:size]); value != "" {
-			return value
-		}
-		payload = payload[size:]
+		return first, len(payload) == 0
 	}
-	return ""
+	// MediaInfo and some writers use a payload-only size. Recognize an
+	// exact sequence in that form first, then Apple's inclusive form.
+	value, complete := read(payload, false)
+	if !wideSize && !complete {
+		if localized, complete := read(payload, true); complete {
+			return localized
+		}
+	}
+	return value
 }
 
 func decodeQuickTimeSoftwareText(data []byte) string {

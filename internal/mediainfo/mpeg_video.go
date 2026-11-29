@@ -204,6 +204,10 @@ func parseMPEGVideoStream(file io.Reader, parser *mpeg2VideoParser) (int, bool) 
 			return 0, false
 		}
 	}
+	if parser.rescanFromZero && len(parser.carry) >= 4 && parser.carry[3] == 0xB2 {
+		parser.consumeEncoderUserData(parser.carry[4:])
+		parser.rescanFromZero = false
+	}
 	return frames, true
 }
 
