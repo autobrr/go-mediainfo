@@ -139,15 +139,12 @@ func TestMatroskaGeneralEncoderTargetFormsShareScope(t *testing.T) {
 	}
 	missing := []byte(nil)
 	empty := buildMatroskaElement(mkvIDTagTargets, nil)
-	zero := buildMatroskaElement(mkvIDTagTargets, buildMatroskaElement(mkvIDTagTrackUID, []byte{0}))
 	for _, test := range []struct {
 		name          string
 		first, second []byte
 	}{
 		{"empty first", empty, missing},
 		{"missing first", missing, empty},
-		{"explicit zero first", zero, missing},
-		{"missing then explicit zero", missing, zero},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeMatroskaEncoderFixture(t, "libmkv v1.23",

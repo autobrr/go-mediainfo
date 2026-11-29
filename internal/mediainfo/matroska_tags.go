@@ -58,8 +58,8 @@ func (s matroskaTagSet) sorted() []matroskaTagField {
 }
 
 // set routes normalized fields to General or TrackUID storage. Encoder tags
-// without a Targets element share the General scope of empty and zero targets,
-// so the last value in physical order wins.
+// without a Targets element share the General scope of empty targets, so the
+// last value in physical order wins.
 func (s *matroskaScopedTags) set(target matroskaTagTarget, uid uint64, fields []matroskaTagField) {
 	if !target.present {
 		for _, field := range fields {

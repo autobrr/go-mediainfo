@@ -861,7 +861,7 @@ func TestProbeMatroskaMP3UsesInfoFrameAndFollowingAudioFrame(t *testing.T) {
 
 func TestParseMatroskaTagsRoutesEveryTrackUID(t *testing.T) {
 	var targets []byte
-	for _, uid := range []byte{7, 0, 8, 7} {
+	for _, uid := range []byte{7, 8, 7} {
 		targets = append(targets, buildMatroskaElement(mkvIDTagTrackUID, []byte{uid})...)
 	}
 	body := buildMatroskaElement(mkvIDTagTargets, targets)
@@ -885,6 +885,60 @@ func TestParseMatroskaTagsRoutesEveryTrackUID(t *testing.T) {
 	}
 	if len(scoped.tracks) != 2 || len(general) != 0 || len(scoped.general.values) != 0 {
 		t.Fatalf("tag routing escaped the selected tracks: tracks = %d, general = %v", len(scoped.tracks), general)
+	}
+}
+
+func TestParseMatroskaWildcardTrackUID(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		uids     []byte
+		location string
+	}{
+		{"mixed before Tracks", []byte{7, 0, 8, 7}, "head"},
+		{"zero-only with indexed Tracks", []byte{0}, "indexed-tracks"},
+		{"mixed in tail Tags", []byte{7, 8, 0}, "tail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var targets []byte
+			for _, uid := range tt.uids {
+				targets = append(targets, buildMatroskaElement(mkvIDTagTrackUID, []byte{uid})...)
+			}
+			body := buildMatroskaElement(mkvIDTagTargets, targets)
+			body = append(body, buildMatroskaSimpleTag("ENCODER", "SharedTool")...)
+			body = append(body, buildMatroskaSimpleTag("ENCODER_SETTINGS", "shared=1")...)
+			tags := buildMatroskaElement(mkvIDTags, append(buildMatroskaElement(mkvIDTag, body), buildMatroskaEncoderTag(8, "TrackTool", "")...))
+			tracks := buildMatroskaAudioTracks(7, 8, 9)
+			segment := buildMatroskaInfo()
+			const indexPosition = 5 << 20
+			switch tt.location {
+			case "head":
+				segment = append(append(segment, tags...), tracks...)
+			case "indexed-tracks":
+				segment = append(segment, buildMatroskaElement(mkvIDSeekHead, buildMatroskaSeekEntryForTest(mkvIDTracks, indexPosition))...)
+				segment = append(segment, tags...)
+				segment = append(padMatroskaSegmentForTest(t, segment, indexPosition), tracks...)
+			case "tail":
+				segment = append(segment, tracks...)
+				segment = append(padMatroskaSegmentForTest(t, segment, indexPosition), tags...)
+			}
+			file := buildMatroskaElement(mkvIDSegment, segment)
+			info, ok := ParseMatroskaWithOptions(bytes.NewReader(file), int64(len(file)), defaultAnalyzeOptions())
+			if !ok || len(info.Tracks) != 3 {
+				t.Fatalf("parse failed: ok=%v tracks=%d", ok, len(info.Tracks))
+			}
+			for _, track := range info.Tracks {
+				want := "SharedTool"
+				if streamTrackUID(track) == 8 {
+					want = "TrackTool"
+				}
+				if got := track.JSON["Encoded_Library"]; got != want || track.JSON["Encoded_Library_Settings"] != "shared=1" {
+					t.Errorf("track %d encoder = %q, settings = %q; want %q with shared settings", streamTrackUID(track), got, track.JSON["Encoded_Library_Settings"], want)
+				}
+			}
+			if got := info.scopedTags.general.get("Encoded_Library"); got != "" {
+				t.Errorf("wildcard tag leaked into General: %q", got)
+			}
+		})
 	}
 }
 
@@ -1064,7 +1118,7 @@ func TestMatroskaTagRecoveryWalksDenseUnknownSizedCluster(t *testing.T) {
 
 	reader := &matroskaTagReadRecorder{ReaderAt: bytes.NewReader(file)}
 	info := MatroskaInfo{SegmentOffset: 1, SegmentSize: int64(len(file) - 1)}
-	readMatroskaSegmentTags(reader, file[:mkvMaxScan], &info)
+	readMatroskaSegmentTags(reader, file[:mkvMaxScan], &info, nil)
 	if got := info.scopedTags.tracks[7]; got == nil || got.get("Encoded_Library") != "TailTool" {
 		t.Fatal("lost the top-level tag after the dense Cluster")
 	}
@@ -1086,7 +1140,7 @@ func TestMatroskaTagRecoverySkipsFalseTailMarkers(t *testing.T) {
 	copy(file[fileSize-len(markers):], markers)
 	r := &matroskaTagReadRecorder{ReaderAt: bytes.NewReader(file), watchOffset: middle}
 	info := MatroskaInfo{SegmentOffset: 1, SegmentSize: fileSize - 1}
-	readMatroskaSegmentTags(r, file[:mkvMaxScan], &info)
+	readMatroskaSegmentTags(r, file[:mkvMaxScan], &info, nil)
 	if r.walkedMiddle {
 		t.Fatal("unrelated tail bytes triggered a walk of Segment headers")
 	}
@@ -1108,7 +1162,7 @@ func (r *matroskaTagReadRecorder) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func TestParseMatroskaTailScanIncludesMissingPerTrackEncoderSettings(t *testing.T) {
-	headTags := append(buildMatroskaTagForStats(7), buildMatroskaEncoderTag(0, "mkvmerge v82.0.0", "")...)
+	headTags := append(buildMatroskaTagForStats(7), buildMatroskaGeneralEncoderTag("mkvmerge v82.0.0", "")...)
 	segment := append(buildMatroskaInfo(), buildMatroskaVideoTrackWithUID(7)...)
 	segment = append(segment, buildMatroskaElement(mkvIDTags, headTags)...)
 	const tailPosition = 33 << 20
@@ -2257,13 +2311,16 @@ func buildMatroskaTracks() []byte {
 	return buildMatroskaElement(mkvIDTracks, trackEntry)
 }
 
-func buildMatroskaAudioTracks(trackUID uint64) []byte {
-	trackEntry := buildMatroskaElement(mkvIDTrackType, []byte{0x02})
-	trackEntry = append(trackEntry, buildMatroskaElement(mkvIDTrackUID, encodeMatroskaUint(trackUID))...)
-	trackEntry = append(trackEntry, buildMatroskaElement(mkvIDCodecID, []byte("A_AAC"))...)
-	trackEntry = append(trackEntry, buildMatroskaElement(mkvIDTrackLanguage, []byte("und"))...)
-	trackEntry = buildMatroskaElement(mkvIDTrackEntry, trackEntry)
-	return buildMatroskaElement(mkvIDTracks, trackEntry)
+func buildMatroskaAudioTracks(trackUIDs ...uint64) []byte {
+	var tracks []byte
+	for _, uid := range trackUIDs {
+		entry := buildMatroskaElement(mkvIDTrackType, []byte{0x02})
+		entry = append(entry, buildMatroskaElement(mkvIDTrackUID, encodeMatroskaUint(uid))...)
+		entry = append(entry, buildMatroskaElement(mkvIDCodecID, []byte("A_AAC"))...)
+		entry = append(entry, buildMatroskaElement(mkvIDTrackLanguage, []byte("und"))...)
+		tracks = append(tracks, buildMatroskaElement(mkvIDTrackEntry, entry)...)
+	}
+	return buildMatroskaElement(mkvIDTracks, tracks)
 }
 
 func buildMatroskaVideoTrackWithUID(trackUID uint64) []byte {
@@ -2291,7 +2348,16 @@ func buildMatroskaTagForStats(trackUID uint64) []byte {
 }
 
 func buildMatroskaEncoderTag(trackUID uint64, encoder, settings string) []byte {
-	body := buildMatroskaElement(mkvIDTagTargets, buildMatroskaElement(mkvIDTagTrackUID, encodeMatroskaUint(trackUID)))
+	target := buildMatroskaElement(mkvIDTagTrackUID, encodeMatroskaUint(trackUID))
+	return buildMatroskaEncoderTagWithTargets(target, encoder, settings)
+}
+
+func buildMatroskaGeneralEncoderTag(encoder, settings string) []byte {
+	return buildMatroskaEncoderTagWithTargets(nil, encoder, settings)
+}
+
+func buildMatroskaEncoderTagWithTargets(targets []byte, encoder, settings string) []byte {
+	body := buildMatroskaElement(mkvIDTagTargets, targets)
 	if encoder != "" {
 		body = append(body, buildMatroskaSimpleTag("ENCODER", encoder)...)
 	}

@@ -167,6 +167,7 @@ type MatroskaInfo struct {
 	TimecodeScale  uint64
 	durationPrec   int
 	segmentHeadEnd int
+	headTags       []matroskaHeadTag
 	tagFanOutLeft  int
 	tagStats       map[uint64]matroskaTagStats
 	generalTags    map[string]string
@@ -239,6 +240,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 			}
 		}
 	}
+	trackUIDs := readMatroskaHeadTags(&info)
 	needsDolbyVisionProbe := false
 	for i := range info.Tracks {
 		if info.Tracks[i].Kind == StreamVideo && matroskaStreamScalar(info.Tracks[i], "Format") == "HEVC" {
@@ -313,7 +315,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 				}
 			}
 		}
-		readMatroskaSegmentTags(r, buf, &info)
+		readMatroskaSegmentTags(r, buf, &info, trackUIDs)
 		tagStatsComplete := false
 		if len(info.tagStats) > 0 {
 			tagStatsComplete = applyMatroskaTagStats(&info, info.tagStats, size)
@@ -932,7 +934,9 @@ func parseMatroskaSeekEntry(buf []byte) (uint64, uint64, bool) {
 }
 
 func parseMatroska(buf []byte) (MatroskaInfo, bool) {
-	return parseMatroskaWithBudget(buf, &embeddedAssetBudget{})
+	info, ok := parseMatroskaWithBudget(buf, &embeddedAssetBudget{})
+	readMatroskaHeadTags(&info)
+	return info, ok
 }
 
 // parseMatroskaWithBudget parses the initial bounded Matroska metadata window
@@ -981,7 +985,15 @@ func parseMatroskaWithBudget(buf []byte, assetBudget *embeddedAssetBudget) (Matr
 }
 
 func parseMatroskaSegment(buf []byte) (MatroskaInfo, bool) {
-	return parseMatroskaSegmentWithBudget(buf, &embeddedAssetBudget{})
+	info, ok := parseMatroskaSegmentWithBudget(buf, &embeddedAssetBudget{})
+	readMatroskaHeadTags(&info)
+	return info, ok
+}
+
+type matroskaHeadTag struct {
+	payload     []byte
+	encodedDate string
+	writingApp  string
 }
 
 // parseMatroskaSegmentWithBudget parses bounded Segment metadata and accounts
@@ -991,8 +1003,6 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		assetBudget = &embeddedAssetBudget{}
 	}
 	info := MatroskaInfo{tagFanOutLeft: maxMatroskaTagFanOut}
-	langsByTrackUID := map[uint64]string{}
-	statsByTrackUID := map[uint64]matroskaTagStats{}
 	var segmentFields []Field
 	var chaptersPayloads [][]byte
 	var tracksPayloads [][]byte
@@ -1034,29 +1044,12 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		if id == mkvIDTracks {
 			tracksPayloads = append(tracksPayloads, buf[dataStart:dataEnd])
 		}
-		if id == mkvIDTags {
-			encodedDate := findField(info.General, "Encoded date")
-			writingApp := findField(info.General, "Writing application")
-			_, _, tagLangs, tagStats, generalTags, scopedTags := parseMatroskaTagsWithBudget(buf[dataStart:dataEnd], encodedDate, writingApp, &info.tagFanOutLeft)
-			for uid, lang := range tagLangs {
-				if lang != "" && langsByTrackUID[uid] == "" {
-					langsByTrackUID[uid] = lang
-				}
-			}
-			for trackUID, stat := range tagStats {
-				current := statsByTrackUID[trackUID]
-				mergeMatroskaTagStats(&current, stat)
-				statsByTrackUID[trackUID] = current
-			}
-			for name, value := range generalTags {
-				if info.generalTags == nil {
-					info.generalTags = map[string]string{}
-				}
-				if info.generalTags[name] == "" {
-					info.generalTags[name] = value
-				}
-			}
-			mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
+		if id == mkvIDTags && dataEnd > dataStart {
+			info.headTags = append(info.headTags, matroskaHeadTag{
+				payload:     buf[dataStart:dataEnd],
+				encodedDate: findField(info.General, "Encoded date"),
+				writingApp:  findField(info.General, "Writing application"),
+			})
 		}
 		if id == mkvIDAttachments && completeElement {
 			if attachments := parseMatroskaAttachmentsWithBudget(buf[dataStart:dataEnd], assetBudget); len(attachments) > 0 {
@@ -1076,14 +1069,8 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 			info.Tracks = append(info.Tracks, tracks...)
 		}
 	}
-	if len(langsByTrackUID) > 0 && len(info.Tracks) > 0 {
-		applyMatroskaTagLanguages(info.Tracks, langsByTrackUID)
-	}
 	if len(segmentFields) > 0 {
 		info.General = append(info.General, segmentFields...)
-	}
-	if len(statsByTrackUID) > 0 {
-		info.tagStats = statsByTrackUID
 	}
 	if findField(info.General, "ErrorDetectionType") == "" && matroskaHasCRC(buf) {
 		info.General = append(info.General, Field{Name: "ErrorDetectionType", Value: "Per level 1"})
@@ -1103,6 +1090,51 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		return info, true
 	}
 	return MatroskaInfo{}, false
+}
+
+// readMatroskaHeadTags waits for the track list, which may come from a SeekHead
+// entry beyond the initial buffer. The same UIDs serve later Tags elements.
+func readMatroskaHeadTags(info *MatroskaInfo) []uint64 {
+	var trackUIDs []uint64
+	for _, track := range info.Tracks {
+		if uid := streamTrackUID(track); uid != 0 {
+			trackUIDs = append(trackUIDs, uid)
+		}
+	}
+	slices.Sort(trackUIDs)
+	trackUIDs = slices.Compact(trackUIDs)
+	if len(info.headTags) == 0 {
+		return trackUIDs
+	}
+	langsByTrackUID := map[uint64]string{}
+	for _, tags := range info.headTags {
+		_, _, tagLangs, tagStats, generalTags, scopedTags := parseMatroskaTagsWithBudget(tags.payload, tags.encodedDate, tags.writingApp, trackUIDs, &info.tagFanOutLeft)
+		for uid, lang := range tagLangs {
+			if lang != "" && langsByTrackUID[uid] == "" {
+				langsByTrackUID[uid] = lang
+			}
+		}
+		for uid, stat := range tagStats {
+			if info.tagStats == nil {
+				info.tagStats = map[uint64]matroskaTagStats{}
+			}
+			current := info.tagStats[uid]
+			mergeMatroskaTagStats(&current, stat)
+			info.tagStats[uid] = current
+		}
+		for name, value := range generalTags {
+			if info.generalTags == nil {
+				info.generalTags = map[string]string{}
+			}
+			if info.generalTags[name] == "" {
+				info.generalTags[name] = value
+			}
+		}
+		mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
+	}
+	applyMatroskaTagLanguages(info.Tracks, langsByTrackUID)
+	info.headTags = nil
+	return trackUIDs
 }
 
 func parseMatroskaHeader(buf []byte) []Field {
@@ -3533,12 +3565,12 @@ func matroskaColorSource(value string, fallback string) string {
 // Matroska statistics tags.
 func parseMatroskaTags(buf []byte, encodedDate, writingApp string) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
 	fanOutLeft := maxMatroskaTagFanOut
-	return parseMatroskaTagsWithBudget(buf, encodedDate, writingApp, &fanOutLeft)
+	return parseMatroskaTagsWithBudget(buf, encodedDate, writingApp, nil, &fanOutLeft)
 }
 
 const maxMatroskaTagFanOut = 64 << 10
 
-func parseMatroskaTagsWithBudget(buf []byte, encodedDate, writingApp string, fanOutLeft *int) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
+func parseMatroskaTagsWithBudget(buf []byte, encodedDate, writingApp string, trackUIDs []uint64, fanOutLeft *int) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
 	encodersByTrackUID := map[uint64]string{}
 	settingsByTrackUID := map[uint64]string{}
 	langsByTrackUID := map[uint64]string{}
@@ -3571,6 +3603,13 @@ func parseMatroskaTagsWithBudget(buf []byte, encodedDate, writingApp string, fan
 			continue
 		}
 		uids := target.trackUIDs
+		if len(uids) > 0 && uids[0] == 0 {
+			// An explicit zero selects every track in the Segment (RFC 9559).
+			uids = trackUIDs
+			if len(uids) == 0 {
+				continue
+			}
+		}
 		var stats matroskaTagStats
 		var hasStats bool
 		if len(uids) == 0 {
@@ -3676,7 +3715,7 @@ func parseMatroskaTagStatsWithExtras(tags map[string]string, encodedDate, writin
 
 // readMatroskaSegmentTags uses Segment SeekHead entries when available. Its
 // unindexed fallback follows declared child boundaries and skips their payloads.
-func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
+func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo, trackUIDs []uint64) {
 	const maxHeaders = 32 << 10
 	const maxLinkedSeekHeads = 32
 	const headWindow = 16 << 20
@@ -3764,7 +3803,7 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 				return
 			}
 		}
-		_, _, langs, stats, general, scoped := parseMatroskaTagsWithBudget(payload, encodedDate, writingApp, &info.tagFanOutLeft)
+		_, _, langs, stats, general, scoped := parseMatroskaTagsWithBudget(payload, encodedDate, writingApp, trackUIDs, &info.tagFanOutLeft)
 		applyMatroskaTagLanguages(info.Tracks, langs)
 		if trustedStats {
 			for uid, stat := range stats {
@@ -4003,9 +4042,7 @@ func parseMatroskaTagTargets(buf []byte) matroskaTagTarget {
 		switch id {
 		case mkvIDTagTrackUID:
 			if value, ok := readUnsigned(buf[dataStart:dataEnd]); ok {
-				if value != 0 {
-					target.trackUIDs = append(target.trackUIDs, value)
-				}
+				target.trackUIDs = append(target.trackUIDs, value)
 			} else {
 				target.invalid = true
 			}

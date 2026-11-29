@@ -467,7 +467,7 @@ func TestMatroskaReadsLateEncoderTagsInSegmentOrder(t *testing.T) {
 	))
 	headTags := buildMatroskaElement(mkvIDTags, slices.Concat(
 		buildMatroskaTagForStats(uid),
-		buildMatroskaEncoderTag(0, "GeneralTool", ""),
+		buildMatroskaGeneralEncoderTag("GeneralTool", ""),
 	))
 	head := slices.Concat(info, buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, entry)), headTags)
 	earlyTrack := buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(uid, "EarlyTool", "early-settings"))
@@ -480,7 +480,7 @@ func TestMatroskaReadsLateEncoderTagsInSegmentOrder(t *testing.T) {
 		if gap == 17<<20 {
 			beforeGap = slices.Concat(head, earlyTrack)
 			tail = buildMatroskaElement(mkvIDTags, slices.Concat(
-				buildMatroskaEncoderTag(0, "LateGeneral", "general-settings"),
+				buildMatroskaGeneralEncoderTag("LateGeneral", "general-settings"),
 				buildMatroskaEncoderTag(uid, "LateTool", "opus-settings"),
 			))
 			wantLibrary = "LateTool"
