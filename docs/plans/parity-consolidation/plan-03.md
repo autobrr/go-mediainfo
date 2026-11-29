@@ -33,9 +33,9 @@ Use one primary-language normalizer and versioned name/display policy, with Maci
 
 ## Validation and evidence
 
-The checked implementation criteria record delivered behavior; the merge-ready evidence checklist remains incomplete.
+The implementation is complete. [PR #266](https://github.com/autobrr/go-mediainfo/pull/266) merged on 2026-11-28. The historical validation entries retain the limits of the revisions they tested.
 
-- [ ] Complete the [acceptance matrix and PR evidence checklist](README.md#acceptance-matrix-and-pr-checklist) for this plan’s existing criteria and the checks below.
+The [acceptance matrix and PR evidence checklist](README.md#acceptance-matrix-and-pr-checklist) governs the checks below. The dated entries preserve their actual coverage.
 
 [Shared validation requirements](README.md#validation-and-evidence). Test all imported mappings, whole-tag case, suffixes, undefined/unknown members, Macintosh gaps and elng order/bounds. Compare non-DVD language witnesses with v23.04 and DVD/backup controls with v26.10; keep corrected code-128 evidence distinct from parity.
 
@@ -95,3 +95,5 @@ reference, measured-fact and output-shape rules already govern these corrections
 Authored controls do not replace original witnesses. The full corpus remains
 paused, and this new runtime still requires its own merge-ready corpus gate;
 the prior strict-output defects and original-evidence limits remain unresolved.
+
+2026-11-28: [PR #266](https://github.com/autobrr/go-mediainfo/pull/266) merged into main at [49c7c88](https://github.com/autobrr/go-mediainfo/commit/49c7c88d34d9febc6b4f363df64eac9032fc4f17). All seven Plan 03 closing targets are closed. The Ogg language contribution is available to Plan 10, which retains final closure of #58. The missing originals and existing report defects in #276 remain recorded.
