@@ -67,11 +67,17 @@ func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		headers []string
-		want    string
+		wantMP4 string
+		wantTS  string
 	}{
-		{"later empty options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165"}, "bitrate=5000"},
-		{"duplicate generic messages", []string{"GenericTool", "GenericTool", "x264 - core 165 - options: bitrate=5000"}, "bitrate=5000"},
-		{"new options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165 - options: bitrate=6000"}, "bitrate=6000"},
+		{"later empty options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165"}, "bitrate=5000", "bitrate=5000"},
+		{"duplicate generic messages", []string{"GenericTool", "GenericTool", "x264 - core 165 - options: bitrate=5000"}, "bitrate=5000", "bitrate=5000"},
+		{"new options", []string{"x264 - core 165 - options: bitrate=5000", "x264 - core 165 - options: bitrate=6000"}, "bitrate=6000", "bitrate=6000"},
+		{"MP4 pair followed by a third sample", []string{
+			"x264 - core 165 - options: crf=35.0",
+			"x264 - core 165 - options: crf=16.0",
+			"x264 - core 165 - options: crf=19.0",
+		}, "crf=16.0", "crf=19.0"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var data []byte
@@ -95,12 +101,12 @@ func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
 				{avcNALLengthSize: 4, fragmentSamples: fragments},
 			} {
 				probe := probeMP4AVC(bytes.NewReader(data), track)
-				if probe.writingLibrary != "x264 - core 165" || probe.settings != test.want {
-					t.Errorf("fragmented %v: library = %q, settings = %q, want %q", len(track.fragmentSamples) > 0, probe.writingLibrary, probe.settings, test.want)
+				if probe.writingLibrary != "x264 - core 165" || probe.settings != test.wantMP4 {
+					t.Errorf("fragmented %v: library = %q, settings = %q, want %q", len(track.fragmentSamples) > 0, probe.writingLibrary, probe.settings, test.wantMP4)
 				}
 			}
-			if ts.encoder.raw != "x264 - core 165" || ts.encoding != test.want {
-				t.Errorf("TS library = %q, settings = %q, want %q", ts.encoder.raw, ts.encoding, test.want)
+			if ts.encoder.raw != "x264 - core 165" || ts.encoding != test.wantTS {
+				t.Errorf("TS library = %q, settings = %q, want %q", ts.encoder.raw, ts.encoding, test.wantTS)
 			}
 		})
 	}

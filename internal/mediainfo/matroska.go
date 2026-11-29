@@ -3710,7 +3710,39 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 		// SeekHead indexes all Tags elements in a conforming Segment. Validate
 		// each declared offset before relying on the index and apply in file order.
 		positions := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDTags)
+		directIndex := len(positions) > 0
+		if !directIndex {
+			links := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDSeekHead)
+			const maxLinkedSeekHeads = 32
+			seen := make(map[uint64]bool)
+			remaining := uint64(mkvMaxScan)
+			for i := 0; i < len(links) && len(seen) < maxLinkedSeekHeads && remaining > 0; i++ {
+				offset := links[i]
+				if offset >= uint64(info.SegmentSize) || seen[offset] {
+					continue
+				}
+				seen[offset] = true
+				id, size, start := readHeader(info.SegmentOffset + int64(offset))
+				if id != mkvIDSeekHead || size == 0 || size > remaining {
+					continue
+				}
+				remaining -= size
+				end := start + int64(size)
+				var index []byte
+				if end <= parsedThrough {
+					index = head[start:end]
+				} else {
+					index = make([]byte, size)
+					if n, err := r.ReadAt(index, start); n != len(index) || (err != nil && err != io.EOF) {
+						continue
+					}
+				}
+				positions = append(positions, parseMatroskaSeekHeadPositions(index, mkvIDTags)...)
+				links = append(links, parseMatroskaSeekHeadPositions(index, mkvIDSeekHead)...)
+			}
+		}
 		slices.Sort(positions)
+		positions = slices.Compact(positions)
 		type tagExtent struct {
 			start int64
 			size  uint64
@@ -3729,33 +3761,63 @@ func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo) {
 		}
 		if len(extents) > 0 && len(extents) == len(positions) {
 			for _, extent := range extents {
-				if extent.start+int64(extent.size) > parsedThrough {
-					readTags(extent.start, extent.size, true)
+				end := extent.start + int64(extent.size)
+				// Linked indexes accelerate the fallback with the same
+				// windows and numeric authority as the Segment walk.
+				if end > parsedThrough && (directIndex || end <= headWindow || extent.start >= tailStart) {
+					readTags(extent.start, extent.size, directIndex || end <= headWindow)
 				}
 			}
 			return
 		}
 	}
 
-	// On large files with no usable Tags index, skip the header walk when
-	// neither bounded window even contains a Tags ID. A match only warrants
-	// walking the Segment; its position alone is never used to read metadata.
-	tagsID := []byte{0x12, 0x54, 0xC3, 0x67}
-	if tailStart > headWindow && !bytes.Contains(head[info.SegmentOffset:], tagsID) {
-		mayContainTags := func(start, end int64) bool {
+	// Prefilter the unindexed windows with the Tags header and its first
+	// child. Segment boundaries are still required before applying metadata.
+	walkEnd := segmentEnd
+	if tailStart > headWindow {
+		const headerOverlap = 4 + 8 + 2 - 1 // Tags ID, size VINT, and first child ID.
+		tagsID := []byte{0x12, 0x54, 0xC3, 0x67}
+		mayContainTags := func(window []byte, offset int64) bool {
+			for {
+				i := bytes.Index(window, tagsID)
+				if i < 0 {
+					return false
+				}
+				offset += int64(i + len(tagsID))
+				window = window[i+len(tagsID):]
+				size, width, ok := readVintSize(window, 0)
+				start := offset + int64(width)
+				if !ok || size == 0 || size > budget || size > uint64(segmentEnd-start) {
+					continue
+				}
+				end := start + int64(size)
+				if end > headWindow && start < tailStart {
+					continue
+				}
+				id, idWidth, ok := readVintID(window, width)
+				if ok && uint64(idWidth) < size && (id == mkvIDTag || id == mkvIDCRC32 || id == 0xEC) { // Void
+					return true
+				}
+			}
+		}
+		readWindow := func(start, end int64) bool {
 			window := make([]byte, end-start)
 			n, err := r.ReadAt(window, start)
-			return n != len(window) || (err != nil && err != io.EOF) || bytes.Contains(window, tagsID)
+			return n != len(window) || (err != nil && err != io.EOF) || mayContainTags(window, start)
 		}
-		headStart := max(info.SegmentOffset, parsedThrough-int64(len(tagsID)-1))
-		if !mayContainTags(headStart, headWindow) && !mayContainTags(tailStart, segmentEnd) {
-			return
+		if !readWindow(tailStart-headerOverlap, segmentEnd) {
+			headStart := max(info.SegmentOffset, parsedThrough-headerOverlap)
+			if !mayContainTags(head[info.SegmentOffset:], info.SegmentOffset) && !readWindow(headStart, headWindow) {
+				return
+			}
+			walkEnd = headWindow
 		}
 	}
 
 	pos := info.SegmentOffset
 	for range maxHeaders {
-		if pos >= segmentEnd || budget == 0 {
+		if pos >= walkEnd || budget == 0 {
 			return
 		}
 		id, size, start := readHeader(pos)

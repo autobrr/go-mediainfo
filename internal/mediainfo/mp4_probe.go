@@ -132,10 +132,29 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 		return result
 	}
 	annexB := append(make([]byte, 0, 1<<20), track.avcParameterSets...)
+	// MP4 reports the settings from the first two settings-bearing samples
+	// for the selected encoder. A later x264 identity may still supersede a
+	// provisional generic encoder, with its own sample count.
+	const settingsLimit = 2
+	settingsSamples := 0
+	scanEncoder := func(sample []byte) {
+		if settingsSamples >= settingsLimit && avcEncoderLibrary(result.writingLibrary).name == "x264" {
+			return
+		}
+		library, settings := scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, "")
+		if library != result.writingLibrary {
+			result.writingLibrary, result.settings = library, ""
+			settingsSamples = 0
+		}
+		if settings != "" && settingsSamples < settingsLimit {
+			result.settings = settings
+			settingsSamples++
+		}
+	}
 	probeBudget := mp4CodecProbeBytes
 	for _, sample := range readMP4SampleHead(reader, track, mp4SampleSizeHeadMax) {
 		probeBudget -= len(sample)
-		result.writingLibrary, result.settings = scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, result.settings)
+		scanEncoder(sample)
 		converted := h264LengthPrefixedToAnnexB(sample, track.avcNALLengthSize)
 		if result.timeCode == "" {
 			result.timeCode = h264TimeCodeFromAnnexB(converted, track.avcSPS)
@@ -160,7 +179,7 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 			break
 		}
 		probeBudget -= len(sample)
-		result.writingLibrary, result.settings = scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, result.settings)
+		scanEncoder(sample)
 	}
 	result.gopM, result.gopN, result.hasGOP = inferH264GOP(annexB)
 	return result
