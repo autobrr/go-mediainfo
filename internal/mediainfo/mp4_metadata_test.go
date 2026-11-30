@@ -495,13 +495,17 @@ func TestMP4SoftwareTextUsesDeclaredEncodingAndFraming(t *testing.T) {
 		t.Fatalf("Shift-JIS software = %q, charged %d", app.String(), budget.stringBytes)
 	}
 	for name, payload := range map[string][]byte{
-		"header-inclusive": {0, 4, 0, 0, 0, 8, 0, 0, 'T', 'o', 'o', 'l'},
-		"legacy localized": {0, 4, 0, 0, 'T', 'o', 'o', 'l'},
-		"legacy wide":      {0, 0, 0, 4, 'T', 'o', 'o', 'l'},
+		"header-inclusive":                     {0, 4, 0, 0, 0, 8, 0, 0, 'T', 'o', 'o', 'l'},
+		"header-inclusive with empty trailing": {0, 8, 0, 0, 'T', 'o', 'o', 'l', 0, 4, 0, 0},
+		"legacy localized":                     {0, 4, 0, 0, 'T', 'o', 'o', 'l'},
+		"legacy wide":                          {0, 0, 0, 4, 'T', 'o', 'o', 'l'},
 	} {
 		if got := parseQuickTimeSoftwareText(payload); got != "Tool" {
 			t.Errorf("%s software = %q, want Tool", name, got)
 		}
+	}
+	if got := parseQuickTimeSoftwareText([]byte{0, 4, 0, 0, 'T', 'o', 'o', 'l', 0xff}); got != "" {
+		t.Errorf("incomplete localized software = %q, want no value", got)
 	}
 }
 

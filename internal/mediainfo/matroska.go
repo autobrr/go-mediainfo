@@ -1044,7 +1044,7 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		if id == mkvIDTracks {
 			tracksPayloads = append(tracksPayloads, buf[dataStart:dataEnd])
 		}
-		if id == mkvIDTags && dataEnd > dataStart {
+		if id == mkvIDTags && completeElement && dataEnd > dataStart {
 			info.headTags = append(info.headTags, matroskaHeadTag{
 				payload:     buf[dataStart:dataEnd],
 				encodedDate: findField(info.General, "Encoded date"),
@@ -3995,6 +3995,9 @@ func parseMatroskaTag(buf []byte) (matroskaTagTarget, map[string]string, []matro
 		}
 		size, sizeLen, ok := readVintSize(buf, pos+idLen)
 		if !ok {
+			if id == mkvIDTagTargets {
+				target = matroskaTagTarget{present: true, invalid: true}
+			}
 			break
 		}
 		dataStart := pos + idLen + sizeLen

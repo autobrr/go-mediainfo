@@ -33,7 +33,9 @@ func vorbisEncoderLibrary(vendor string, kind StreamKind) encoderLibrary {
 	if kind != StreamAudio && strings.HasPrefix(vendor, "Xiph.Org libVorbis") {
 		const defaultVendor = "Xiph.Org libVorbis I "
 		if len(vendor) == len(defaultVendor)+8 && strings.HasPrefix(vendor, defaultVendor) && hasVorbisVendorDateSuffix(vendor) {
-			return encoderLibrary{}
+			if _, err := time.Parse("20060102", vendor[len(defaultVendor):]); err == nil {
+				return encoderLibrary{}
+			}
 		}
 		return encoderLibrary{raw: vendor}
 	}

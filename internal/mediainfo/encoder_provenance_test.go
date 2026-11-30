@@ -18,6 +18,7 @@ func TestMatroskaTheoraEncoderVendor(t *testing.T) {
 		{"Xiph.Org libTheora I 20081020 3 2 1", "libTheora 3.2.1 (2008-10-20)"},
 		{"unrecognized vendor", "unrecognized vendor"},
 		{"Xiph.Org libVorbis-compatible Theora by Acme", "Xiph.Org libVorbis-compatible Theora by Acme"},
+		{"Xiph.Org libVorbis I 20230230", "Xiph.Org libVorbis I 20230230"},
 	} {
 		ident := append([]byte("\x80theora"), make([]byte, 270)...)
 		comment := binary.LittleEndian.AppendUint32([]byte("\x81theora"), uint32(len(test.vendor)))

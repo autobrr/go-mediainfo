@@ -118,14 +118,16 @@ func parseQuickTimeSoftwareText(payload []byte) string {
 		return first, len(payload) == 0
 	}
 	// MediaInfo and some writers use a payload-only size. Recognize an
-	// exact sequence in that form first, then Apple's inclusive form.
+	// complete sequence with readable text in that form first, then Apple's
+	// inclusive form.
 	value, complete := read(payload, false)
-	if !wideSize && !complete {
-		if localized, complete := read(payload, true); complete {
-			return localized
-		}
+	if wideSize || (complete && value != "") {
+		return value
 	}
-	return value
+	if localized, complete := read(payload, true); complete {
+		return localized
+	}
+	return ""
 }
 
 func decodeQuickTimeSoftwareText(data []byte) string {

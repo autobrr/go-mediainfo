@@ -1019,6 +1019,49 @@ func TestParseMatroskaLanguageOnlyTagsFromHeadAndTailWindows(t *testing.T) {
 	}
 }
 
+func TestParseMatroskaAppliesTagsAcrossHeadBoundaryOnce(t *testing.T) {
+	targets := buildMatroskaElement(mkvIDTagTrackUID, encodeMatroskaUint(7))
+	targets = append(targets, buildMatroskaElement(mkvIDTagTrackUID, encodeMatroskaUint(9))...)
+	prefix := buildMatroskaEncoderTagWithTargets(targets, "SharedTool", "")
+	suffix := buildMatroskaEncoderTag(7, "", "later-settings")
+	tags := buildMatroskaElement(mkvIDTags, append(prefix, suffix...))
+	header := append(buildMatroskaID(mkvIDSegment), 0xff)
+	segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7, 9)...)
+	// Place the complete first Tag just inside the window. The Tags element
+	// includes a second Tag outside the window.
+	segment = padMatroskaSegmentForTest(t, segment, int(mkvMaxScan)-len(header)-len(tags)+len(suffix))
+	file := append(append(header, segment...), tags...)
+
+	t.Run("complete", func(t *testing.T) {
+		info, ok := ParseMatroskaWithOptions(bytes.NewReader(file), int64(len(file)), defaultAnalyzeOptions())
+		if !ok || len(info.Tracks) != 2 {
+			t.Fatalf("parse = %v, tracks = %d", ok, len(info.Tracks))
+		}
+		for _, track := range info.Tracks {
+			if got, _ := canonicalSeedValue(track, "Encoded_Library"); got != "SharedTool" {
+				t.Errorf("track %d encoder = %q", streamTrackUID(track), got)
+			}
+		}
+		if got, _ := canonicalSeedValue(info.Tracks[0], "Encoded_Library_Settings"); got != "later-settings" {
+			t.Errorf("later settings = %q", got)
+		}
+		if spent := maxMatroskaTagFanOut - info.tagFanOutLeft; spent != 2 {
+			t.Errorf("fan-out cost = %d, want 2", spent)
+		}
+	})
+	t.Run("truncated", func(t *testing.T) {
+		info, ok := ParseMatroskaWithOptions(bytes.NewReader(file[:mkvMaxScan]), mkvMaxScan, defaultAnalyzeOptions())
+		if !ok || len(info.Tracks) != 2 {
+			t.Fatalf("parse = %v, tracks = %d", ok, len(info.Tracks))
+		}
+		for _, track := range info.Tracks {
+			if got, _ := canonicalSeedValue(track, "Encoded_Library"); got != "" {
+				t.Errorf("track %d retained encoder from incomplete Tags: %q", streamTrackUID(track), got)
+			}
+		}
+	})
+}
+
 func TestParseMatroskaReadsIndexedTagsInSegmentOrder(t *testing.T) {
 	for _, mode := range []string{"direct", "linked", "mixed"} {
 		t.Run(mode, func(t *testing.T) {
