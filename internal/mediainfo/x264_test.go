@@ -44,37 +44,42 @@ func TestFindX264InfoPreservesVersionPaddingBeforeOptions(t *testing.T) {
 }
 
 func TestFindLastX264InfoLengthPrefixedValidatesNALType(t *testing.T) {
-	frame := func(nal []byte) []byte {
-		framed := make([]byte, 4, len(nal)+4)
-		binary.BigEndian.PutUint32(framed, uint32(len(nal)))
-		return append(framed, nal...)
-	}
-	sei := func(crf string) []byte {
-		text := []byte("x264 - core 164 r3108 - H.264/MPEG-4 AVC codec - options: cabac=1 crf=" + crf + "\x00")
-		payloadSize := 16 + len(text)
-		nal := []byte{0x06, 0x05, byte(payloadSize)}
-		uuid := append(x264SEIUUIDHigh[:], make([]byte, 8)...)
-		nal = append(nal, uuid...)
-		nal = append(nal, text...)
-		return append(nal, 0x80)
-	}
-
-	sample := append(frame(sei("35.0")), frame(sei("16.0"))...)
+	sample := lengthPrefixAVCNAL(buildX264SEINAL("cabac=1 crf=35.0"))
+	sample = append(sample, lengthPrefixAVCNAL(buildX264SEINAL("cabac=1 crf=16.0"))...)
 	library, settings := findLastX264InfoLengthPrefixed(sample, 4)
 	if library != "x264 core 164 r3108" || settings != "cabac=1 / crf=16.0" {
 		t.Fatalf("valid SEI = library %q settings %q", library, settings)
 	}
 
-	forged := frame([]byte("\x65x264 - core 164 - options: crf=1.0\x00"))
+	forged := lengthPrefixAVCNAL([]byte("\x65x264 - core 164 - options: crf=1.0\x00"))
 	if library, settings := findLastX264InfoLengthPrefixed(forged, 4); library != "" || settings != "" {
 		t.Fatalf("non-SEI marker accepted: library %q settings %q", library, settings)
 	}
 
-	malformed := frame(sei("18.0"))
+	malformed := lengthPrefixAVCNAL(buildX264SEINAL("cabac=1 crf=18.0"))
 	binary.BigEndian.PutUint32(malformed, uint32(len(malformed)))
 	if library, settings := findLastX264InfoLengthPrefixed(malformed, 4); library != "" || settings != "" {
 		t.Fatalf("malformed length accepted: library %q settings %q", library, settings)
 	}
+}
+
+func lengthPrefixAVCNAL(nal []byte) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(nal))), nal...)
+}
+
+func buildX264SEINAL(options string) []byte {
+	const prefix = "x264 - core 164 r3108 - H.264/MPEG-4 AVC codec - options: "
+	payloadSize := len(x264SEIUUIDHigh) + 8 + len(prefix) + len(options) + 1
+	nal := []byte{0x06, 0x05}
+	for range payloadSize / 255 {
+		nal = append(nal, 0xff)
+	}
+	nal = append(nal, byte(payloadSize%255))
+	nal = append(nal, x264SEIUUIDHigh[:]...)
+	nal = append(nal, make([]byte, 8)...)
+	nal = append(nal, prefix...)
+	nal = append(nal, options...)
+	return append(nal, 0, 0x80)
 }
 
 func TestFindX264InfoSEIPayloadRejectsUnknownUUIDAndEmbeddedNull(t *testing.T) {

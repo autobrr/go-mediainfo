@@ -1,7 +1,6 @@
 package mediainfo
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -28,19 +27,8 @@ func TestMatroskaPreservesLongX264Settings(t *testing.T) {
 		"vbv_maxrate=40000 / vbv_bufsize=50000 / nal_hrd=none / filler=0 / ip_ratio=1.40 / " +
 		"aq=1:1.00 / aq-sensitivity=10.00 / aq-factor=1.00:1.00:1.00 / aq2=0 / aq3=0"
 
-	payload := []byte{0xdc, 0x45, 0xe9, 0xbd, 0xe6, 0xd9, 0x48, 0xb7, 0x96, 0x2c, 0xd8, 0x20, 0xd9, 0x23, 0xee, 0xef}
-	payload = append(payload, "x264 - core 164 r3108 - H.264/MPEG-4 AVC codec - options: "...)
-	payload = append(payload, strings.ReplaceAll(wantSettings, " / ", " ")...)
-	payload = append(payload, 0)
-	sei := []byte{0x06, 0x05}
-	// An SEI payload size has one 0xff byte for each complete 255 bytes.
-	for range len(payload) / 255 {
-		sei = append(sei, 0xff)
-	}
-	sei = append(sei, byte(len(payload)%255))
-	sei = append(sei, payload...)
-	sei = append(sei, 0x80)
-	frame := append(binary.BigEndian.AppendUint32(nil, uint32(len(sei))), sei...)
+	options := strings.ReplaceAll(wantSettings, " / ", " ")
+	frame := lengthPrefixAVCNAL(buildX264SEINAL(options))
 
 	avcConfig := []byte{
 		0x01, 0x64, 0x00, 0x29, 0xff, 0xe1, 0x00, 0x1e,
