@@ -6,6 +6,8 @@ func mapMatroskaCodecID(codecID string, trackType uint64) (StreamKind, string) {
 		return StreamVideo, "AVC"
 	case "V_MPEGH/ISO/HEVC":
 		return StreamVideo, "HEVC"
+	case "V_THEORA":
+		return StreamVideo, "Theora"
 	case "V_AV1":
 		return StreamVideo, "AV1"
 	case "V_VP9":

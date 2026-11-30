@@ -97,9 +97,11 @@ func TestImpl001TailMatroskaStatsMergeUsesBoundedPolicy(t *testing.T) {
 		t.Fatalf("trusted head stats overwritten: %+v", got)
 	}
 
-	tailSource := matroskaTagStats{source: "mkvmerge", hasSource: true, sourceID: 80, hasSourceID: true}
+	tailSource := tail
+	tailSource.source, tailSource.hasSource = "mkvmerge", true
+	tailSource.sourceID, tailSource.hasSourceID = 80, true
 	merged = mergeMatroskaTailTagStats(nil, map[uint64]matroskaTagStats{7: tailSource})
-	if got, ok := merged[7]; !ok || got.source != "mkvmerge" || got.sourceID != 80 {
+	if got, ok := merged[7]; !ok || got.source != "mkvmerge" || got.sourceID != 80 || got.trusted || got.hasFrameCount || got.hasDataBytes {
 		t.Fatalf("tail source metadata = %+v, %v", got, ok)
 	}
 

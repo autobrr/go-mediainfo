@@ -1,6 +1,7 @@
 package mediainfo
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"strings"
@@ -117,6 +118,7 @@ type mpeg2VideoInfo struct {
 type mpeg2VideoParser struct {
 	carry               []byte
 	info                mpeg2VideoInfo
+	encoderUserData     []byte
 	rescanFromZero      bool
 	expectPictureExt    bool
 	intraFrozen         bool
@@ -228,11 +230,7 @@ func (p *mpeg2VideoParser) consume(data []byte) {
 		case 0xB3:
 			p.parseSequenceHeader(payload)
 		case 0xB2:
-			if library, name, version := parseMPEGVideoWritingLibrary(payload); !p.sequenceFactsFrozen && library != "" && p.info.EncodedLibrary == "" {
-				p.info.EncodedLibrary = library
-				p.info.EncodedLibraryName = name
-				p.info.EncodedLibraryVersion = version
-			}
+			p.consumeEncoderUserData(payload)
 		case 0xB5:
 			p.parseExtension(payload)
 		case 0xB8:
@@ -242,7 +240,9 @@ func (p *mpeg2VideoParser) consume(data []byte) {
 			p.parsePictureHeader(payload)
 		}
 	}
-	if pending >= 0 {
+	if pending >= 0 && buf[pending+3] == 0xB2 && int64(len(buf)-pending-4) > embeddedAssetMaxStringBytes {
+		p.carry = append(p.carry[:0], buf[len(buf)-3:]...)
+	} else if pending >= 0 {
 		p.carry = append(p.carry[:0], buf[pending:]...)
 		p.rescanFromZero = true
 	} else if len(buf) > maxCarry {
@@ -252,42 +252,108 @@ func (p *mpeg2VideoParser) consume(data []byte) {
 	}
 }
 
-func parseMPEGVideoWritingLibrary(data []byte) (library, name, version string) {
-	for start := 0; start < len(data); {
-		for start < len(data) && (data[start] < 0x20 || data[start] > 0x7E) {
-			start++
+// consumeEncoderUserData retains the accepted encoder user data in physical
+// order; finalization classifies it once. A value too short to name an encoder
+// leaves the accepted one in place, and a build continuation extends only an
+// accepted encoder.
+func (p *mpeg2VideoParser) consumeEncoderUserData(data []byte) {
+	value := mpegVideoEncoderUserData(data)
+	if strings.HasPrefix(value, "build") {
+		if len(p.encoderUserData) == 0 || int64(len(p.encoderUserData)+1+len(value)) > embeddedAssetMaxStringBytes {
+			return
 		}
-		end := start
-		for end < len(data) && data[end] >= 0x20 && data[end] <= 0x7E {
-			end++
-		}
-		candidate := strings.TrimSpace(string(data[start:end]))
-		if library, name, version = classifyMPEGVideoWritingLibrary(candidate); library != "" {
-			return library, name, version
-		}
-		start = end + 1
+		p.encoderUserData = append(append(p.encoderUserData, ' '), value...)
+		return
 	}
-	return "", "", ""
+	if len(value) < mpegVideoMinWritingLibraryBytes {
+		return
+	}
+	p.encoderUserData = append(p.encoderUserData[:0], value...)
 }
 
-// classifyMPEGVideoWritingLibrary extracts the encoder family, display name,
-// and version from an MPEG video writing-library string.
-func classifyMPEGVideoWritingLibrary(value string) (library, name, version string) {
-	switch {
-	case strings.Contains(value, "TMPGEnc"):
-		if start := strings.Index(value, "encoded by "); start >= 0 {
-			value = value[start:]
-		}
-		library = value
-		name = "TMPGEnc"
-		if _, parsedVersion, ok := strings.Cut(value, "(ver. "); ok {
-			version = strings.TrimSuffix(parsedVersion, ")")
-		}
-	case strings.Contains(value, "Saar Software"):
-		library = value
-		name = value
+func mpegVideoEncoderUserData(data []byte) string {
+	if len(data) < 4 || int64(len(data)) > embeddedAssetMaxStringBytes || data[0] == 3 {
+		return ""
 	}
-	return library, name, version
+	switch binary.BigEndian.Uint32(data) {
+	case 0x434301F8, 0x44544731, 0x47413934: // DVD captions, DTG1 AFD and GA94.
+		return ""
+	}
+	start := 0
+	for ; start+4 <= len(data); start++ {
+		valid := true
+		for i, b := range data[start : start+4] {
+			if !(i > 0 && (b == ' ' || b == ')') || b == '"' || b == 39 || b == '(' || b >= '0' && b <= '?' || b >= 'A' && b <= '}') {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			break
+		}
+	}
+	end := start + 4
+	if end > len(data) {
+		return ""
+	}
+	for end < len(data) {
+		b := data[end]
+		if !(b == '\r' || b == '\n' || b >= ' ' && b <= '?' || b >= 'A' && b <= '}') {
+			break
+		}
+		end++
+	}
+	value := data[start:end]
+	for len(value) > 3 && string(value[1:4]) == "enc" {
+		value = value[1:]
+	}
+	for len(value) > 5 && string(value[3:6]) == "MPE" {
+		value = value[1:]
+	}
+	library := strings.TrimLeft(string(value), "0")
+	if strings.HasPrefix(library, "Apple MPEG-2 Encoder ") {
+		return strings.TrimSuffix(library, "\n")
+	}
+	return library
+}
+
+// mpegVideoMinWritingLibraryBytes is the shortest user-data value that names an encoder.
+const mpegVideoMinWritingLibraryBytes = 8
+
+func classifyMPEGVideoWritingLibrary(value string) encoderLibrary {
+	if len(value) < mpegVideoMinWritingLibraryBytes {
+		return encoderLibrary{}
+	}
+	library := encoderLibrary{raw: value, name: value}
+	if strings.HasPrefix(value, "Created with Nero") {
+		library.name = "Ahead Nero"
+		return library
+	}
+	for _, rule := range []struct{ prefix, name, versionPrefix, versionEnd string }{
+		{"encoded by avi2mpg1 ver ", "avi2mpg1", "", ""},
+		{"encoded by TMPGEnc (ver. ", "TMPGEnc", "", ")"},
+		{"encoded by TMPGEnc 4.0 XPress Version. ", "TMPGEnc XPress", "", ""},
+		{"encoded by TMPGEnc MPEG Editor ", "TMPGEnc MPEG Editor", "Version. ", ""},
+		{"encoded by TMPGEnc ", "TMPGEnc", "", ""},
+		{"MPEG Encoder v", "MPEG Encoder by Tristan Savatier", "", " by"},
+	} {
+		if version, ok := strings.CutPrefix(value, rule.prefix); ok {
+			library.name = rule.name
+			if rule.versionPrefix != "" {
+				_, version, _ = strings.Cut(version, rule.versionPrefix)
+			}
+			if rule.versionEnd != "" {
+				version, _, _ = strings.Cut(version, rule.versionEnd)
+			}
+			library.version = version
+			break
+		}
+	}
+	return library
+}
+
+func (info mpeg2VideoInfo) encoderLibrary() encoderLibrary {
+	return encoderLibrary{raw: info.EncodedLibrary, name: info.EncodedLibraryName, version: info.EncodedLibraryVersion}
 }
 
 func (p *mpeg2VideoParser) parseSequenceHeader(data []byte) {
@@ -725,6 +791,8 @@ func (p *mpeg2VideoParser) finalize() mpeg2VideoInfo {
 }
 
 func (p *mpeg2VideoParser) finalizeWithProgressivePictureThreshold(useProgressivePictures bool) mpeg2VideoInfo {
+	library := p.encoderLibrary()
+	p.info.EncodedLibrary, p.info.EncodedLibraryName, p.info.EncodedLibraryVersion = library.raw, library.name, library.version
 	// Record the final GOP length if the stream ends without a following GOP header.
 	if p.sawGOP && p.currentGOPCount > 0 && !p.finalGOPRecorded {
 		if p.gopLength == 0 {
@@ -869,6 +937,10 @@ func (p *mpeg2VideoParser) finalizeWithProgressivePictureThreshold(useProgressiv
 		}
 	}
 	return p.info
+}
+
+func (p *mpeg2VideoParser) encoderLibrary() encoderLibrary {
+	return classifyMPEGVideoWritingLibrary(string(p.encoderUserData))
 }
 
 func (p *mpeg2VideoParser) finalizeTS() mpeg2VideoInfo {

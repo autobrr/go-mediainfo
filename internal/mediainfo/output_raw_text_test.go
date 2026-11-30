@@ -226,15 +226,6 @@ func TestRawTextCanonicalValueFormatting(t *testing.T) {
 	if got := formatRawTextAVIAspectRatio("1.250"); got != "5:4" {
 		t.Fatalf("formatRawTextAVIAspectRatio(1.250) = %q", got)
 	}
-	if got := formatRawTextEncodedLibrary("DivX503b1025p"); got != "DivX 5.1.1 Beta2 (2003-11)" {
-		t.Fatalf("formatRawTextEncodedLibrary(DivX) = %q", got)
-	}
-	if got := formatRawTextEncodedLibrary("XviD0041"); got != "XviD 1.1.0 (2005-11-22)" {
-		t.Fatalf("formatRawTextEncodedLibrary(XviD) = %q", got)
-	}
-	if got := formatRawTextEncodedLibrary("XviD0064"); got != "XviD 64" {
-		t.Fatalf("formatRawTextEncodedLibrary(unknown-date XviD) = %q", got)
-	}
 	if got := rawTextValue(reportTables23, StreamVideo, "FrameRate_Original/String", "23.976 fps", map[string]string{"Format": "MPEG-4 Visual", "CodecID": "XVID", "FrameRate_Original": "23.976"}, 0); got != "23.976 (23976/1000) fps" {
 		t.Fatalf("original frame rate = %q", got)
 	}
@@ -325,7 +316,7 @@ func TestRawTextBDAVStructuredFormatting(t *testing.T) {
 	if got := rawTextValue(reportTables23, StreamAudio, "ID/String", "7", map[string]string{"Format": "Vorbis", "CodecID": "A_VORBIS", "ID": "7"}, 0); got != "7" {
 		t.Fatalf("Matroska ID/String = %q", got)
 	}
-	if got := formatRawTextEncodedLibraryForStream("Xiph.Org libVorbis I 20200704 (Reducing Environment)", map[string]string{"Format": "Vorbis"}); !strings.HasPrefix(got, "libVorbis") {
+	if got := vorbisEncoderLibrary("Xiph.Org libVorbis I 20200704 (Reducing Environment)", StreamAudio).name; !strings.HasPrefix(got, "libVorbis") {
 		t.Fatalf("Ogg encoded library = %q", got)
 	}
 	if rawTextOggStream(map[string]string{"Format": "Vorbis", "CodecID": "A_VORBIS"}) {

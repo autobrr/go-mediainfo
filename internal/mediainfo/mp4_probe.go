@@ -132,16 +132,30 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 		return result
 	}
 	annexB := append(make([]byte, 0, 1<<20), track.avcParameterSets...)
-	x264Payloads := 0
-	for _, sample := range readMP4SampleHead(reader, track, mp4SampleSizeHeadMax) {
-		converted := h264LengthPrefixedToAnnexB(sample, track.avcNALLengthSize)
-		if x264Payloads < 2 {
-			if writingLibrary, settings := findLastX264InfoLengthPrefixed(sample, track.avcNALLengthSize); writingLibrary != "" || settings != "" {
-				result.writingLibrary = writingLibrary
-				result.settings = settings
-				x264Payloads++
-			}
+	// MP4 reports the settings from the first two settings-bearing samples
+	// for the selected encoder. A later x264 identity may still supersede a
+	// provisional generic encoder, with its own sample count.
+	const settingsLimit = 2
+	settingsSamples := 0
+	scanEncoder := func(sample []byte) {
+		if settingsSamples >= settingsLimit && avcEncoderLibrary(result.writingLibrary).name == "x264" {
+			return
 		}
+		library, settings := scanAVCEncoderLengthPrefixed(sample, track.avcNALLengthSize, result.writingLibrary, "")
+		if library != result.writingLibrary {
+			result.writingLibrary, result.settings = library, ""
+			settingsSamples = 0
+		}
+		if settings != "" && settingsSamples < settingsLimit {
+			result.settings = settings
+			settingsSamples++
+		}
+	}
+	probeBudget := mp4CodecProbeBytes
+	for _, sample := range readMP4SampleHead(reader, track, mp4SampleSizeHeadMax) {
+		probeBudget -= len(sample)
+		scanEncoder(sample)
+		converted := h264LengthPrefixedToAnnexB(sample, track.avcNALLengthSize)
 		if result.timeCode == "" {
 			result.timeCode = h264TimeCodeFromAnnexB(converted, track.avcSPS)
 		}
@@ -154,6 +168,19 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 		}
 		annexB = append(annexB, converted...)
 	}
+	// The fragment index supplies encoder evidence only. Fragment timing and
+	// GOP metadata do not have the sample-table contracts used above.
+	for _, span := range track.fragmentSamples {
+		if int64(span.size) > int64(probeBudget) {
+			break
+		}
+		sample := make([]byte, span.size)
+		if _, err := reader.ReadAt(sample, span.offset); err != nil {
+			break
+		}
+		probeBudget -= len(sample)
+		scanEncoder(sample)
+	}
 	result.gopM, result.gopN, result.hasGOP = inferH264GOP(annexB)
 	return result
 }
@@ -164,19 +191,14 @@ func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track M
 	if builder == nil {
 		return
 	}
-	if hdr.x265Library != "" {
-		encoded := hdr.x265Library
-		if strings.HasPrefix(encoded, "x265 ") && !strings.HasPrefix(encoded, "x265 - ") {
-			encoded = "x265 - " + strings.TrimPrefix(encoded, "x265 ")
+	// The probe extends the configuration-record SEI, so its library and
+	// settings replace that pair together.
+	if library := hevcEncoderLibrary(hdr); library.raw != "" {
+		for _, name := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date", "Encoded_Library_Settings"} {
+			builder.store.Clear(builder.ref, name)
 		}
-		builder.Fill("Encoded_Library", encoded, "Writing library", hdr.x265Library)
-		builder.Structured("Encoded_Library_Name", "x265")
-		if _, version := splitEncodedLibrary(encoded); version != "" {
-			builder.Structured("Encoded_Library_Version", version)
-		}
-		if hdr.x265Settings != "" {
-			builder.Fill("Encoded_Library_Settings", hdr.x265Settings, "Encoding settings", hdr.x265Settings)
-		}
+		library.fill(builder)
+		builder.Fill("Encoded_Library_Settings", hdr.x265Settings, "Encoding settings", hdr.x265Settings)
 	}
 	if track.hasDolbyVision {
 		cfg := track.dolbyVision

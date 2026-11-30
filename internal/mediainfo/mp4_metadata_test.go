@@ -403,6 +403,7 @@ func TestMP4VendorIncludesAllHandlers(t *testing.T) {
 		{"conflicting data handler", "niko", "appl", "", ""},
 		{"unsupported track conflict", "appl", "", "niko", ""},
 		{"unsupported track vendor", "", "", "niko", "Nikon"},
+		{"unknown vendor", "qdss", "", "", "qdss"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := func(kind, vendor string) []byte {
@@ -441,6 +442,93 @@ func TestMP4VendorIncludesAllHandlers(t *testing.T) {
 				t.Errorf("unsupported track escaped: %d streams", len(report.Streams))
 			}
 		})
+	}
+}
+
+func TestMP4SoftwareAtomsFollowTraversal(t *testing.T) {
+	legacyText := []byte("Caf\xe9")
+	// A valid empty localized record precedes the first usable value.
+	legacy := []byte{0, 2, 0, 0, 0, 0}
+	legacy = binary.BigEndian.AppendUint16(legacy, uint16(len(legacyText)))
+	legacy = append(legacy, 0, 0)
+	legacy = append(legacy, legacyText...)
+	apple := mp4MetaForTest("mdir", nil, mp4MetaItemForTest("\xa9too", 1, []byte("iTunes")), true)
+	for _, legacyFirst := range []bool{false, true} {
+		var udta, movie, file bytes.Buffer
+		want := "iTunes"
+		if legacyFirst {
+			writeMP4Box(&udta, "\xa9swr", legacy)
+			want = "Café / iTunes"
+		}
+		writeMP4Box(&udta, "meta", apple)
+		if !legacyFirst {
+			writeMP4Box(&udta, "\xa9swr", legacy)
+		}
+		writeMP4Box(&movie, "udta", udta.Bytes())
+		mvhd := make([]byte, 20)
+		binary.BigEndian.PutUint32(mvhd[12:16], 1000)
+		binary.BigEndian.PutUint32(mvhd[16:20], 1000)
+		writeMP4Box(&movie, "mvhd", mvhd)
+		writeMP4Box(&file, "ftyp", []byte("qt  "))
+		writeMP4Box(&file, "moov", movie.Bytes())
+		path := filepath.Join(t.TempDir(), "software.mov")
+		if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := canonicalSeedValue(report.General, "Encoded_Application"); got != want {
+			t.Errorf("legacy first %v: Writing application = %q, want %q", legacyFirst, got, want)
+		}
+	}
+}
+
+func TestMP4SoftwareTextUsesDeclaredEncodingAndFraming(t *testing.T) {
+	const japaneseTool = "\u3042"
+	var app strings.Builder
+	var budget embeddedAssetBudget
+	item := mp4MetaItemForTest("\xa9swr", 3, []byte{0x82, 0xa0})
+	parseMP4MetaWritingApp(mp4MetaForTest("mdir", nil, item, true), &app, &budget)
+	if app.String() != japaneseTool || budget.stringBytes != int64(len(japaneseTool)) {
+		t.Fatalf("Shift-JIS software = %q, charged %d", app.String(), budget.stringBytes)
+	}
+	for name, payload := range map[string][]byte{
+		"header-inclusive":                     {0, 4, 0, 0, 0, 8, 0, 0, 'T', 'o', 'o', 'l'},
+		"header-inclusive with empty trailing": {0, 8, 0, 0, 'T', 'o', 'o', 'l', 0, 4, 0, 0},
+		"legacy localized":                     {0, 4, 0, 0, 'T', 'o', 'o', 'l'},
+		"legacy wide":                          {0, 0, 0, 4, 'T', 'o', 'o', 'l'},
+	} {
+		if got := parseQuickTimeSoftwareText(payload); got != "Tool" {
+			t.Errorf("%s software = %q, want Tool", name, got)
+		}
+	}
+	if got := parseQuickTimeSoftwareText([]byte{0, 4, 0, 0, 'T', 'o', 'o', 'l', 0xff}); got != "" {
+		t.Errorf("incomplete localized software = %q, want no value", got)
+	}
+}
+
+func TestMP4SoftwareItemRetainsOrderedDataWithinBudget(t *testing.T) {
+	for _, name := range []string{"\xa9too", "\xa9swr"} {
+		for _, tc := range []struct {
+			first, second, want string
+		}{
+			{"Tool A", "Tool B", "Tool A / Tool B"},
+			{strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4), "b", strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4) + " / b"},
+			{strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4), "bb", strings.Repeat("a", int(embeddedAssetMaxStringBytes)-4)},
+		} {
+			first := mp4MetaItemForTest(name, 1, []byte(tc.first))
+			second := mp4MetaItemForTest(name, 1, []byte(tc.second))
+			var item bytes.Buffer
+			writeMP4Box(&item, name, append(first[8:], second[8:]...))
+			var app strings.Builder
+			var budget embeddedAssetBudget
+			parseMP4MetaWritingApp(mp4MetaForTest("mdir", nil, item.Bytes(), true), &app, &budget)
+			if app.String() != tc.want || budget.stringBytes != int64(len(tc.want)) {
+				t.Errorf("%q with %d-byte first value: retained %d bytes, charged %d, want %d exact bytes", name, len(tc.first), app.Len(), budget.stringBytes, len(tc.want))
+			}
+		}
 	}
 }
 

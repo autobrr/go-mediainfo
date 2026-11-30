@@ -37,6 +37,9 @@ type fieldEntry struct {
 	Projected          bool
 	Generated          bool
 	DeriveString       bool
+	// DisplaySuffix records an independent suffix joined after the composed
+	// library display.
+	DisplaySuffix string
 	// StructuredDecimals preserves evidenced fixed precision for measured decimal fields.
 	StructuredDecimals uint8
 }
@@ -58,10 +61,11 @@ type legacyTagIdentity struct {
 // canonicalStreamPolicy retains legacy rendering exceptions for canonical snapshots.
 type canonicalStreamPolicy struct {
 	// LegacyTagIdentities retains tag ordering and normalized keys when legacy ingestion discards seeds.
-	LegacyTagIdentities map[legacyTagRow]legacyTagIdentity
-	SkipStreamOrder     bool
-	SkipComputed        bool
-	DVDOrder            bool
+	LegacyTagIdentities         map[legacyTagRow]legacyTagIdentity
+	EncoderLibraryDisplaySuffix string
+	SkipStreamOrder             bool
+	SkipComputed                bool
+	DVDOrder                    bool
 	// HideTypeOrderXML retains generated JSON type order while omitting the
 	// redundant XML child used only by direct canonical streams.
 	HideTypeOrderXML bool

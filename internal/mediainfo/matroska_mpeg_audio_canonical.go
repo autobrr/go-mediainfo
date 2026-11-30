@@ -11,7 +11,6 @@ import (
 // build one MPEG Audio stream before a bounded frame-header probe refines it.
 type matroskaMPEGAudioCanonicalFacts struct {
 	codecID                string
-	codecName              string
 	trackName              string
 	languageCode           string
 	displayLanguage        string
@@ -94,9 +93,6 @@ func matroskaMPEGAudioCanonicalSeed(facts matroskaMPEGAudioCanonicalFacts) []fie
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}

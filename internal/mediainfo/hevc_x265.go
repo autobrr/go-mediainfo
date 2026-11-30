@@ -18,16 +18,19 @@ const (
 // parseHEVCUserDataUnregistered handles a payloadType==5 SEI message. payload is the
 // raw message body: a 16-byte UUID followed by the (optionally NUL-terminated) text.
 func parseHEVCUserDataUnregistered(payload []byte, info *hevcHDRInfo) {
-	if info == nil || len(payload) < 16 {
+	if info == nil || len(payload) <= 16 || int64(len(payload)-16) > embeddedAssetMaxStringBytes {
 		return
 	}
 	switch binary.BigEndian.Uint64(payload[0:8]) {
 	case atemeUserDataUUIDHi:
-		body := strings.TrimSpace(strings.TrimRight(string(payload[16:]), "\x00"))
-		if strings.HasPrefix(body, "ATEME Titan KFE ") {
-			info.encoderLibrary = body
-			info.encoderName = "ATEME Titan KFE"
-			info.encoderVersion = strings.TrimSpace(strings.TrimPrefix(body, info.encoderName))
+		body := strings.TrimSuffix(string(payload[16:]), "\x00")
+		if body == "" || strings.ContainsRune(body, 0) {
+			return
+		}
+		body = sanitizeMatroskaTagValue(body)
+		info.encoderLibrary, info.encoderName, info.encoderVersion = body, "", ""
+		if digit := strings.IndexAny(body, "0123456789"); strings.HasPrefix(body, "ATEME ") && digit > 0 && body[digit-1] == ' ' {
+			info.encoderName, info.encoderVersion = body[:digit-1], body[digit:]
 		}
 	case x265UserDataUUIDHi:
 		parseX265InfoString(payload[16:], info)
@@ -43,7 +46,7 @@ func parseHEVCUserDataUnregistered(payload []byte, info *hevcHDRInfo) {
 // the name, segment 1 the version, the "options:" segment the settings; all other
 // segments (codec name, copyright, URL) are discarded.
 func parseX265InfoString(data []byte, info *hevcHDRInfo) {
-	if info.x265Seen || len(data) == 0 {
+	if (info.x265Seen && info.x265Settings != "") || len(data) == 0 {
 		return
 	}
 	// MediaInfo treats the payload as text and tolerates a single trailing NUL; any
@@ -86,12 +89,32 @@ func parseX265InfoString(data []byte, info *hevcHDRInfo) {
 		}
 	}
 
-	if !strings.HasPrefix(encodedLibrary, "x265") {
+	known := encodedLibrary == "x265" || strings.HasPrefix(encodedLibrary, "x265 - ")
+	if encodedLibrary == "" {
 		return
 	}
-	info.x265Seen = true
-	info.x265Library = strings.Replace(encodedLibrary, "x265 - ", "x265 ", 1)
-	info.x265Settings = settings
+	if version, ok := strings.CutPrefix(encodedLibrary, "x265 - "); ok {
+		encodedLibrary = "x265 " + version
+	}
+	encodedLibrary = sanitizeMatroskaTagValue(encodedLibrary)
+	if info.x265Seen && info.x265Library != encodedLibrary {
+		return
+	}
+	if info.x265Library != encodedLibrary || settings != "" {
+		info.x265Settings = sanitizeMatroskaTagValue(settings)
+	}
+	info.x265Seen = known
+	info.x265Library = encodedLibrary
+}
+
+func hevcEncoderLibrary(info hevcHDRInfo) encoderLibrary {
+	if info.x265Library == "" {
+		return encoderLibrary{raw: info.encoderLibrary, name: info.encoderName, version: info.encoderVersion}
+	}
+	if version, ok := strings.CutPrefix(info.x265Library, "x265 "); ok {
+		return encoderLibrary{raw: "x265 - " + version, name: "x265", version: version}
+	}
+	return encoderLibrary{raw: info.x265Library, name: info.x265Library}
 }
 
 // parseX265Options tokenizes the "options: ..." segment. Following MediaInfo, the

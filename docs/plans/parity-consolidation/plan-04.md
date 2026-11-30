@@ -28,10 +28,10 @@ Build one source-aware encoder pipeline from actual strings and tags to Name/Ver
 
 ## Acceptance criteria
 
-- [ ] Use actual source strings/tags for one Name/Version/Date and Writing library pipeline.
-- [ ] Preserve ordered repeated/unknown vendor strings and distinct General/track ownership.
-- [ ] Exclude CodecName/visual-compressor inference and compose numeric dates once; keep codec-specific parsing rules.
-- [ ] Preserve the v23.04 raw Writing application spelling while retaining the approved structured name/version split and matching friendly behavior.
+- [x] Use actual source strings/tags for one Name/Version/Date and Writing library pipeline.
+- [x] Preserve ordered repeated/unknown vendor strings and distinct General/track ownership.
+- [x] Exclude CodecName/visual-compressor inference and compose numeric dates once; keep codec-specific parsing rules.
+- [x] Preserve the v23.04 raw Writing application spelling while retaining the approved structured name/version split and matching friendly behavior.
 
 ## Dependencies and non-goals
 
@@ -48,3 +48,9 @@ Build one source-aware encoder pipeline from actual strings and tags to Name/Ver
 ## Implementation and outcome history
 
 2026-11-02: migrated the approved consolidation grouping; preserved closing ownership and current issue decisions.
+
+2026-11-29: the encoder provenance implementation and review fixes run through [a89b403](https://github.com/autobrr/go-mediainfo/commit/a89b40363e3671c32e01d88e2e62ab5a584715ab). The initial 54-input comparison covered 31 originals, nine repository samples and 14 authored or stream-copy controls against the pinned CLIs. Later review checks added 24 playable controls and nine original preservation checks. The final corpus run covered 3,151 of 3,173 October files, 403 music files and three AV1 files in six formats. Twenty-two originals were absent. Both Go revisions retain the existing strict output errors tracked in #276.
+
+The initial full run exposed a Matroska header-walk slowdown on ten files. The corrected run preserves their report payloads. C000221 also recovers the AVC settings selected by main and v23.04. The PR records paired timings and the corpus comparison.
+
+The ATEME implementation covers C003219 and C000103. C005161 remains unavailable, so #183 retains its outstanding witness requirement. #184 retains the DVD presentation differences seen on C001401 and C282590. The C609615 result contributes to [Plan 09](plan-09.md), which owns #165. [Plan 15](plan-15.md) owns the independent MPEG-4 Visual work in #98. The Matroska MuxingApp and WritingApp padding issue remains tracked in #278.

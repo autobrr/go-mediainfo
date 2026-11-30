@@ -1123,11 +1123,9 @@ func finalizeMPEGPS(streams map[uint16]*psStream, streamOrder []uint16, videoPar
 					}
 					facts.Set("StreamSize", strconv.FormatInt(chosenStreamBytes, 10))
 				}
-				if info.EncodedLibrary != "" {
-					fields = append(fields, Field{Name: "Writing library", Value: info.EncodedLibrary})
-					builder.Fill("Encoded_Library", info.EncodedLibrary, "Writing library", info.EncodedLibrary)
-					builder.DirectStructured("Encoded_Library_Name", info.EncodedLibraryName)
-					builder.DirectStructured("Encoded_Library_Version", info.EncodedLibraryVersion)
+				if library := info.encoderLibrary(); library.raw != "" {
+					fields = append(fields, Field{Name: "Writing library", Value: library.display("")})
+					library.fill(builder)
 				}
 				if st.videoFrameCount > 0 {
 					frameCount := st.videoFrameCount

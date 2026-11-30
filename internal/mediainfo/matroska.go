@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -20,6 +19,7 @@ const (
 	mkvIDSegment             = 0x18538067
 	mkvIDInfo                = 0x1549A966
 	mkvIDCluster             = 0x1F43B675
+	mkvIDCues                = 0x1C53BB6B
 	mkvIDSeekHead            = 0x114D9B74
 	mkvIDSeek                = 0x4DBB
 	mkvIDSeekID              = 0x53AB
@@ -166,6 +166,9 @@ type MatroskaInfo struct {
 	SegmentSize    int64
 	TimecodeScale  uint64
 	durationPrec   int
+	segmentHeadEnd int
+	headTags       []matroskaHeadTag
+	tagFanOutLeft  int
 	tagStats       map[uint64]matroskaTagStats
 	generalTags    map[string]string
 	scopedTags     matroskaScopedTags
@@ -237,6 +240,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 			}
 		}
 	}
+	trackUIDs := readMatroskaHeadTags(&info)
 	needsDolbyVisionProbe := false
 	for i := range info.Tracks {
 		if info.Tracks[i].Kind == StreamVideo && matroskaStreamScalar(info.Tracks[i], "Format") == "HEVC" {
@@ -311,126 +315,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 				}
 			}
 		}
-		needEncoders := false
-		needLangs := false
-		for _, stream := range info.Tracks {
-			language, _ := canonicalSeedValue(stream, "Language")
-			if stream.Kind == StreamAudio && language == "" {
-				needLangs = true
-			}
-			format, _ := canonicalSeedValue(stream, "Format")
-			writingLibrary, _ := canonicalSeedTextValue(stream, "Writing library")
-			encodingSettings, _ := canonicalSeedTextValue(stream, "Encoding settings")
-			if stream.Kind == StreamVideo && format == "AVC" && (writingLibrary == "" || encodingSettings == "") {
-				needEncoders = true
-			}
-			if stream.Kind == StreamAudio && writingLibrary == "" {
-				switch format {
-				case "AC-3", "E-AC-3", "FLAC", "Opus":
-					needEncoders = true
-				}
-			}
-		}
-		if (!matroskaHasCompleteTagStats(info.Tracks, info.tagStats) || needEncoders || needLangs || info.generalTags["ENCODER"] == "") && size > scanSize {
-			encodedDate := findField(info.General, "Encoded date")
-			writingApp := findField(info.General, "Writing application")
-			var tagEncoders map[uint64]string
-			var tagSettings map[uint64]string
-			var tagLangs map[uint64]string
-			var tagStats map[uint64]matroskaTagStats
-			var generalTags map[string]string
-			var scopedTags matroskaScopedTags
-			// Prefer SeekHead for a precise offset, but some files omit Tags entries.
-			tagsRead := false
-			if seekPos, ok := findMatroskaSeekPosition(buf, int(info.SegmentOffset), mkvIDTags); ok {
-				if tagsOffset, reason := checkedEmbeddedOffset(info.SegmentOffset, seekPos, size); reason == embeddedAssetAccepted {
-					tagsSize := min(size-tagsOffset, int64(8<<20))
-					if tagsSize > 0 {
-						tagsBuf := make([]byte, tagsSize)
-						if n, err := r.ReadAt(tagsBuf, tagsOffset); n == len(tagsBuf) && (err == nil || err == io.EOF) {
-							tagEncoders, tagSettings, tagLangs, tagStats, generalTags, scopedTags = parseMatroskaTagsFromBuffer(tagsBuf, encodedDate, writingApp)
-							tagsRead = matroskaTagsHaveData(tagEncoders, tagSettings, tagLangs, tagStats, generalTags)
-						}
-					}
-				}
-			}
-			if !tagsRead {
-				// Fallback: scan a slightly larger prefix for the Tags element ID and parse in-memory.
-				headSize := min(size, int64(16<<20))
-				if headSize > 0 {
-					head := buf
-					if int64(len(head)) < headSize {
-						head = make([]byte, headSize)
-						copy(head, buf)
-						remaining := head[int64(len(buf)):]
-						if n, err := r.ReadAt(remaining, int64(len(buf))); n != len(remaining) || (err != nil && err != io.EOF) {
-							head = buf
-						}
-					}
-					headEncoders, headSettings, headLangs, headStats, headGeneralTags, headScopedTags := parseMatroskaTagsFromBuffer(head, encodedDate, writingApp)
-					tagEncoders = headEncoders
-					tagSettings = headSettings
-					tagLangs = headLangs
-					tagStats = headStats
-					generalTags = headGeneralTags
-					mergeMatroskaScopedTags(&scopedTags, headScopedTags)
-				}
-			}
-			// Fallback: some muxers place Tags at EOF. Non-empty maps are not proof
-			// that every required track or consumer key was present in the head window.
-			langsComplete := !needLangs || matroskaHasCompleteTagLanguages(info.Tracks, tagLangs)
-			statsComplete := matroskaHasCompleteCombinedTagStats(info.Tracks, info.tagStats, tagStats)
-			generalComplete := info.generalTags["ENCODER"] != "" || generalTags["ENCODER"] != ""
-			encodersComplete := !needEncoders || matroskaHasCompleteTagEncoders(info.Tracks, tagEncoders, tagSettings)
-			if (!langsComplete || !statsComplete || !generalComplete || !encodersComplete) && size > (32<<20) {
-				tailSize := min(size, int64(32<<20))
-				if tailSize > 0 {
-					tail := make([]byte, tailSize)
-					if n, err := r.ReadAt(tail, size-tailSize); n == len(tail) && (err == nil || err == io.EOF) {
-						enc, settings, langs, tailStats, tailGeneralTags, tailScopedTags := parseMatroskaTagsFromBuffer(tail, encodedDate, writingApp)
-						tagEncoders = mergeMatroskaTagEncoders(tagEncoders, enc)
-						tagSettings = mergeMatroskaTagValues(tagSettings, settings)
-						tagLangs = mergeMatroskaTagValues(tagLangs, langs)
-						tagStats = mergeMatroskaTailTagStats(tagStats, tailStats)
-						for name, value := range tailGeneralTags {
-							if generalTags == nil {
-								generalTags = map[string]string{}
-							}
-							if generalTags[name] == "" {
-								generalTags[name] = value
-							}
-						}
-						mergeMatroskaScopedTags(&scopedTags, tailScopedTags)
-					}
-				}
-			}
-
-			if len(tagStats) > 0 {
-				if info.tagStats == nil {
-					info.tagStats = map[uint64]matroskaTagStats{}
-				}
-				for uid, st := range tagStats {
-					current := info.tagStats[uid]
-					mergeMatroskaTagStats(&current, st)
-					info.tagStats[uid] = current
-				}
-			}
-			if (len(tagEncoders) > 0 || len(tagSettings) > 0) && len(info.Tracks) > 0 {
-				applyMatroskaEncoders(info.Tracks, tagEncoders, tagSettings)
-			}
-			if len(tagLangs) > 0 && len(info.Tracks) > 0 {
-				applyMatroskaTagLanguages(info.Tracks, tagLangs)
-			}
-			for name, value := range generalTags {
-				if info.generalTags == nil {
-					info.generalTags = map[string]string{}
-				}
-				if info.generalTags[name] == "" {
-					info.generalTags[name] = value
-				}
-			}
-			mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
-		}
+		readMatroskaSegmentTags(r, buf, &info, trackUIDs)
 		tagStatsComplete := false
 		if len(info.tagStats) > 0 {
 			tagStatsComplete = applyMatroskaTagStats(&info, info.tagStats, size)
@@ -536,14 +421,9 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 							hevcSPS:       stream.mkvH264SPS,
 							headerStrip:   stream.mkvHeaderStripBytes,
 						}
-						if stream.mkvHEVCX265Library != "" {
-							// x265 SEI was carried in CodecPrivate (hvcC); seed it so the
-							// cluster-scan transfer emits it with the same precedence as a
-							// bitstream-derived library.
-							probe.hdrInfo.x265Library = stream.mkvHEVCX265Library
-							probe.hdrInfo.x265Settings = stream.mkvHEVCX265Settings
-							probe.hdrInfo.x265Seen = true
-						}
+						probe.hdrInfo.x265Library = stream.mkvHEVCX265Library
+						probe.hdrInfo.x265Settings = stream.mkvHEVCX265Settings
+						probe.hdrInfo.x265Seen = stream.mkvHEVCX265Library == "x265" || strings.HasPrefix(stream.mkvHEVCX265Library, "x265 ")
 						probe.targetPackets = matroskaHEVCQuickProbePackets
 						videoProbes[id] = probe
 						continue
@@ -1054,7 +934,9 @@ func parseMatroskaSeekEntry(buf []byte) (uint64, uint64, bool) {
 }
 
 func parseMatroska(buf []byte) (MatroskaInfo, bool) {
-	return parseMatroskaWithBudget(buf, &embeddedAssetBudget{})
+	info, ok := parseMatroskaWithBudget(buf, &embeddedAssetBudget{})
+	readMatroskaHeadTags(&info)
+	return info, ok
 }
 
 // parseMatroskaWithBudget parses the initial bounded Matroska metadata window
@@ -1103,7 +985,15 @@ func parseMatroskaWithBudget(buf []byte, assetBudget *embeddedAssetBudget) (Matr
 }
 
 func parseMatroskaSegment(buf []byte) (MatroskaInfo, bool) {
-	return parseMatroskaSegmentWithBudget(buf, &embeddedAssetBudget{})
+	info, ok := parseMatroskaSegmentWithBudget(buf, &embeddedAssetBudget{})
+	readMatroskaHeadTags(&info)
+	return info, ok
+}
+
+type matroskaHeadTag struct {
+	payload     []byte
+	encodedDate string
+	writingApp  string
 }
 
 // parseMatroskaSegmentWithBudget parses bounded Segment metadata and accounts
@@ -1112,11 +1002,7 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 	if assetBudget == nil {
 		assetBudget = &embeddedAssetBudget{}
 	}
-	info := MatroskaInfo{}
-	encodersByTrackUID := map[uint64]string{}
-	settingsByTrackUID := map[uint64]string{}
-	langsByTrackUID := map[uint64]string{}
-	statsByTrackUID := map[uint64]matroskaTagStats{}
+	info := MatroskaInfo{tagFanOutLeft: maxMatroskaTagFanOut}
 	var segmentFields []Field
 	var chaptersPayloads [][]byte
 	var tracksPayloads [][]byte
@@ -1138,12 +1024,15 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		dataEnd := len(buf)
 		if completeElement {
 			dataEnd = dataStart + int(size)
+			info.segmentHeadEnd = dataEnd
 		}
 		if id == mkvIDInfo {
 			if segInfo, ok := parseMatroskaInfo(buf[dataStart:dataEnd]); ok {
-				info.Container.DurationSeconds = segInfo.Duration
-				info.TimecodeScale = segInfo.TimecodeScale
-				info.durationPrec = segInfo.DurationPrec
+				if segInfo.Duration > 0 || info.TimecodeScale == 0 {
+					info.Container.DurationSeconds = segInfo.Duration
+					info.TimecodeScale = segInfo.TimecodeScale
+					info.durationPrec = segInfo.DurationPrec
+				}
 				info.General = append(info.General, segInfo.Fields...)
 			}
 		}
@@ -1155,39 +1044,12 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		if id == mkvIDTracks {
 			tracksPayloads = append(tracksPayloads, buf[dataStart:dataEnd])
 		}
-		if id == mkvIDTags {
-			encodedDate := findField(info.General, "Encoded date")
-			writingApp := findField(info.General, "Writing application")
-			tagEncoders, tagSettings, tagLangs, tagStats, generalTags, scopedTags := parseMatroskaTags(buf[dataStart:dataEnd], encodedDate, writingApp)
-			for uid, enc := range tagEncoders {
-				if enc != "" {
-					encodersByTrackUID[uid] = enc
-				}
-			}
-			for uid, settings := range tagSettings {
-				if settings != "" {
-					settingsByTrackUID[uid] = settings
-				}
-			}
-			for uid, lang := range tagLangs {
-				if lang != "" && langsByTrackUID[uid] == "" {
-					langsByTrackUID[uid] = lang
-				}
-			}
-			for trackUID, stat := range tagStats {
-				current := statsByTrackUID[trackUID]
-				mergeMatroskaTagStats(&current, stat)
-				statsByTrackUID[trackUID] = current
-			}
-			for name, value := range generalTags {
-				if info.generalTags == nil {
-					info.generalTags = map[string]string{}
-				}
-				if info.generalTags[name] == "" {
-					info.generalTags[name] = value
-				}
-			}
-			mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
+		if id == mkvIDTags && completeElement && dataEnd > dataStart {
+			info.headTags = append(info.headTags, matroskaHeadTag{
+				payload:     buf[dataStart:dataEnd],
+				encodedDate: findField(info.General, "Encoded date"),
+				writingApp:  findField(info.General, "Writing application"),
+			})
 		}
 		if id == mkvIDAttachments && completeElement {
 			if attachments := parseMatroskaAttachmentsWithBudget(buf[dataStart:dataEnd], assetBudget); len(attachments) > 0 {
@@ -1207,17 +1069,8 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 			info.Tracks = append(info.Tracks, tracks...)
 		}
 	}
-	if (len(encodersByTrackUID) > 0 || len(settingsByTrackUID) > 0) && len(info.Tracks) > 0 {
-		applyMatroskaEncoders(info.Tracks, encodersByTrackUID, settingsByTrackUID)
-	}
-	if len(langsByTrackUID) > 0 && len(info.Tracks) > 0 {
-		applyMatroskaTagLanguages(info.Tracks, langsByTrackUID)
-	}
 	if len(segmentFields) > 0 {
 		info.General = append(info.General, segmentFields...)
-	}
-	if len(statsByTrackUID) > 0 {
-		info.tagStats = statsByTrackUID
 	}
 	if findField(info.General, "ErrorDetectionType") == "" && matroskaHasCRC(buf) {
 		info.General = append(info.General, Field{Name: "ErrorDetectionType", Value: "Per level 1"})
@@ -1237,6 +1090,51 @@ func parseMatroskaSegmentWithBudget(buf []byte, assetBudget *embeddedAssetBudget
 		return info, true
 	}
 	return MatroskaInfo{}, false
+}
+
+// readMatroskaHeadTags waits for the track list, which may come from a SeekHead
+// entry beyond the initial buffer. The same UIDs serve later Tags elements.
+func readMatroskaHeadTags(info *MatroskaInfo) []uint64 {
+	var trackUIDs []uint64
+	for _, track := range info.Tracks {
+		if uid := streamTrackUID(track); uid != 0 {
+			trackUIDs = append(trackUIDs, uid)
+		}
+	}
+	slices.Sort(trackUIDs)
+	trackUIDs = slices.Compact(trackUIDs)
+	if len(info.headTags) == 0 {
+		return trackUIDs
+	}
+	langsByTrackUID := map[uint64]string{}
+	for _, tags := range info.headTags {
+		_, _, tagLangs, tagStats, generalTags, scopedTags := parseMatroskaTagsWithBudget(tags.payload, tags.encodedDate, tags.writingApp, trackUIDs, &info.tagFanOutLeft)
+		for uid, lang := range tagLangs {
+			if lang != "" && langsByTrackUID[uid] == "" {
+				langsByTrackUID[uid] = lang
+			}
+		}
+		for uid, stat := range tagStats {
+			if info.tagStats == nil {
+				info.tagStats = map[uint64]matroskaTagStats{}
+			}
+			current := info.tagStats[uid]
+			mergeMatroskaTagStats(&current, stat)
+			info.tagStats[uid] = current
+		}
+		for name, value := range generalTags {
+			if info.generalTags == nil {
+				info.generalTags = map[string]string{}
+			}
+			if info.generalTags[name] == "" {
+				info.generalTags[name] = value
+			}
+		}
+		mergeMatroskaScopedTags(&info.scopedTags, scopedTags)
+	}
+	applyMatroskaTagLanguages(info.Tracks, langsByTrackUID)
+	info.headTags = nil
+	return trackUIDs
 }
 
 func parseMatroskaHeader(buf []byte) []Field {
@@ -1572,7 +1470,7 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 	}
 
 	if !hasDuration {
-		return matroskaSegmentInfo{}, false
+		return matroskaSegmentInfo{TimecodeScale: timecodeScale, DurationPrec: 3, Fields: fields}, len(fields) != 0
 	}
 	seconds := durationValue * float64(timecodeScale) / 1e9
 	if seconds <= 0 {
@@ -1715,7 +1613,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 	var hasTrackOffset bool
 	var codecID string
 	var codecPrivate []byte
-	var codecName string
 	var codecDelay uint64
 	var seekPreRoll uint64
 	var videoInfo matroskaVideoInfo
@@ -1738,8 +1635,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 	var flagOriginal bool
 	var flagCommentary bool
 	var nalLengthSize int
-	var x265Library string
-	var x265Settings string
+	var codecPrivateSEI hevcHDRInfo
 	var hdrFormat string
 	var dvCfg dolbyVisionConfig
 	var hasDV bool
@@ -1787,13 +1683,10 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			trackLanguageIETF = strings.TrimRight(string(buf[dataStart:dataEnd]), "\x00")
 		}
 		if id == mkvIDCodecID {
-			codecID = string(buf[dataStart:dataEnd])
+			codecID = strings.TrimRight(string(buf[dataStart:dataEnd]), "\x00")
 		}
 		if id == mkvIDCodecPrivate {
 			codecPrivate = buf[dataStart:dataEnd]
-		}
-		if id == mkvIDCodecName {
-			codecName = string(buf[dataStart:dataEnd])
 		}
 		if id == mkvIDCodecDelay {
 			codecDelay, _ = readUnsigned(buf[dataStart:dataEnd])
@@ -2097,12 +1990,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		hevcConfig = hevcInfo
 		rawSPSInfo = hevcSPS
 		nalLengthSize = hevcInfo.nalLengthSize
-		var cfgSEI hevcHDRInfo
-		parseHEVCConfigSEI(codecPrivate, &cfgSEI)
-		if cfgSEI.x265Library != "" {
-			x265Library = cfgSEI.x265Library
-			x265Settings = cfgSEI.x265Settings
-		}
+		parseHEVCConfigSEI(codecPrivate, &codecPrivateSEI)
 		if hevcSPS.Width > 0 || hevcSPS.CodedWidth > 0 || hevcSPS.ColorPrimaries != "" {
 			spsInfo = hevcSPS
 		}
@@ -2402,9 +2290,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		if format == "FLAC" || format == "TrueHD" {
 			fields = append(fields, Field{Name: "Compression mode", Value: "Lossless"})
 		}
-		if codecName != "" && strings.Contains(codecName, "Lavc") {
-			fields = append(fields, Field{Name: "Writing library", Value: codecName})
-		}
 		if flacEncoder != "" {
 			fields = append(fields, Field{Name: "Writing library", Value: flacEncoder})
 		}
@@ -2578,19 +2463,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		}
 		if vorbisInfo.minimumBitRate > 0 {
 			deferredFacts.Set("BitRate_Minimum", strconv.FormatInt(vorbisInfo.minimumBitRate, 10))
-		}
-		if vorbisInfo.vendor != "" {
-			deferredFacts.Set("Encoded_Library", vorbisInfo.vendor)
-			name, version, date := splitMatroskaVorbisLibrary(vorbisInfo.vendor)
-			if name != "" {
-				deferredFacts.Set("Encoded_Library_Name", name)
-			}
-			if version != "" {
-				deferredFacts.Set("Encoded_Library_Version", version)
-			}
-			if date != "" {
-				deferredFacts.Set("Encoded_Library_Date", date)
-			}
 		}
 		if vorbisInfo.encoder != "" {
 			deferredFacts.Set("Encoded_Application", vorbisInfo.encoder)
@@ -2798,8 +2670,8 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		mkvDolbyVision:           dvCfg,
 		mkvHasDolbyVision:        hasDV,
 		mkvDolbyVisionCount:      dvCount,
-		mkvHEVCX265Library:       x265Library,
-		mkvHEVCX265Settings:      x265Settings,
+		mkvHEVCX265Library:       codecPrivateSEI.x265Library,
+		mkvHEVCX265Settings:      codecPrivateSEI.x265Settings,
 		mkvTrackOffsetNs:         trackOffset,
 		mkvStereoMode:            videoInfo.stereoMode,
 		mkvOmitDerivedFLACLayout: flacChannelsFromPrivate,
@@ -2824,7 +2696,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			pcmBitRate = acmBitRate
 		}
 		stream.canonicalSeed = matroskaPCMCanonicalSeed(matroskaPCMCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioChannelsFromTrack: audioChannelsFromTrack,
@@ -2834,7 +2706,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "Vorbis":
 		stream.canonicalSeed = matroskaVorbisCanonicalSeed(matroskaVorbisCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioChannelsFromTrack: audioChannelsFromTrack,
@@ -2844,7 +2716,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "Opus":
 		stream.canonicalSeed = matroskaOpusCanonicalSeed(matroskaOpusCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, audioBitDepth: audioBitDepth, bitRate: bitRate,
@@ -2853,7 +2725,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "FLAC":
 		stream.canonicalSeed = matroskaFLACCanonicalSeed(matroskaFLACCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, bitRate: bitRate,
@@ -2864,7 +2736,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "MPEG Audio":
 		stream.canonicalSeed = matroskaMPEGAudioCanonicalSeed(matroskaMPEGAudioCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, bitRate: bitRate,
@@ -2874,7 +2746,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "TrueHD":
 		stream.canonicalSeed = matroskaTrueHDCanonicalSeed(matroskaTrueHDCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, audioBitDepth: audioBitDepth, bitRate: bitRate,
@@ -2883,7 +2755,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && strings.HasPrefix(format, "AAC"):
 		stream.canonicalSeed = matroskaAACCanonicalSeed(matroskaAACCanonicalFacts{
-			profile: aacProfile, codecID: codecID, codecName: codecName, trackName: trackName,
+			profile: aacProfile, codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, audioBaseRate: audioBaseSampleRate,
@@ -2893,7 +2765,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && format == "DTS":
 		stream.canonicalSeed = matroskaDTSCanonicalSeed(matroskaDTSCanonicalFacts{
-			codecID: codecID, codecName: codecName, trackName: trackName,
+			codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, bitRate: bitRate,
@@ -2902,7 +2774,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamAudio && (format == "AC-3" || format == "E-AC-3"):
 		stream.canonicalSeed = matroskaAC3CanonicalSeed(matroskaAC3CanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName, trackName: trackName,
+			format: format, codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, audioBitDepth: audioBitDepth,
@@ -2915,7 +2787,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			fallbackBitRate = acmBitRate
 		}
 		stream.canonicalSeed = matroskaFallbackAudioCanonicalSeed(matroskaFallbackAudioCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName, trackName: trackName,
+			format: format, codecID: codecID, trackName: trackName,
 			languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			audioChannels: audioChannels, audioSampleRate: audioSampleRate, bitRate: fallbackBitRate,
@@ -2924,7 +2796,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo && (format == "VP8" || format == "VP9" || format == "AV1"):
 		stream.canonicalSeed = matroskaStaticVideoCanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName, codecPrivate: codecPrivate,
+			format: format, codecID: codecID, codecPrivate: codecPrivate,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2933,7 +2805,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo && format == "VC-1":
 		stream.canonicalSeed = matroskaVC1CanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName,
+			format: format, codecID: codecID,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2942,7 +2814,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo && (format == "MPEG Video" || format == "MPEG-4 Visual"):
 		stream.canonicalSeed = matroskaProbedVideoCanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName,
+			format: format, codecID: codecID,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2951,7 +2823,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo && format == "AVC":
 		stream.canonicalSeed = matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName,
+			format: format, codecID: codecID,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2961,7 +2833,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo && format == "HEVC":
 		stream.canonicalSeed = matroskaHEVCCanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName,
+			format: format, codecID: codecID,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2971,7 +2843,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		})
 	case kind == StreamVideo:
 		stream.canonicalSeed = matroskaProbedVideoCanonicalSeed(matroskaVideoCanonicalFacts{
-			format: format, codecID: codecID, codecName: codecName,
+			format: format, codecID: codecID,
 			trackName: trackName, languageCode: languageCode, displayLanguage: displayLanguage,
 			trackNumber: trackNumber, trackUID: trackUID, contentCompAlgo: contentCompAlgo,
 			defaultDuration: defaultDuration, timecodeScale: timecodeScale, segmentDuration: segmentDuration, durationPrec: durationPrec,
@@ -2987,6 +2859,15 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		value := "Container profile=" + profile
 		replaceCanonicalSeedFill(&stream, "MuxingMode", value, "", "")
 		insertCanonicalSeedTextBefore(&stream, "Muxing mode", value, "Codec ID")
+	}
+	if kind == StreamVideo && format == "HEVC" {
+		hevcEncoderLibrary(codecPrivateSEI).replace(&stream)
+		if settings := codecPrivateSEI.x265Settings; settings != "" {
+			replaceCanonicalSeedFill(&stream, "Encoded_Library_Settings", settings, "Encoding settings", settings)
+		}
+	}
+	if kind == StreamVideo && format == "Theora" {
+		vorbisEncoderLibrary(parseMatroskaTheoraVendor(codecPrivate), StreamVideo).replace(&stream)
 	}
 	stream.matroskaDeferredFacts = deferredFacts
 	stream.codecIdentity = codecIdentity
@@ -3683,6 +3564,13 @@ func matroskaColorSource(value string, fallback string) string {
 // TrackUID-scoped fields from a Tags payload. encodedDate rejects stale
 // Matroska statistics tags.
 func parseMatroskaTags(buf []byte, encodedDate, writingApp string) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
+	fanOutLeft := maxMatroskaTagFanOut
+	return parseMatroskaTagsWithBudget(buf, encodedDate, writingApp, nil, &fanOutLeft)
+}
+
+const maxMatroskaTagFanOut = 64 << 10
+
+func parseMatroskaTagsWithBudget(buf []byte, encodedDate, writingApp string, trackUIDs []uint64, fanOutLeft *int) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
 	encodersByTrackUID := map[uint64]string{}
 	settingsByTrackUID := map[uint64]string{}
 	langsByTrackUID := map[uint64]string{}
@@ -3700,218 +3588,396 @@ func parseMatroskaTags(buf []byte, encodedDate, writingApp string) (map[uint64]s
 			break
 		}
 		dataStart := pos + idLen + sizeLen
-		dataEnd := dataStart + int(size)
-		if size == unknownVintSize || dataEnd > len(buf) {
-			dataEnd = len(buf)
+		if size == unknownVintSize || dataStart > len(buf) || size > uint64(len(buf)-dataStart) {
+			// A Tag cut by the read window can have selectors in the bytes that
+			// were not read; a later complete read owns it.
+			break
 		}
-		if id == mkvIDTag {
-			target, tags, fields, tagLanguage := parseMatroskaTag(buf[dataStart:dataEnd])
-			trackUID := target.trackUID
-			scopedTags.set(target, fields)
-			if target.present && target.blockAddID == 0 && trackUID == 0 {
+		dataEnd := dataStart + int(size)
+		pos = dataEnd
+		if id != mkvIDTag {
+			continue
+		}
+		target, tags, fields, tagLanguage := parseMatroskaTag(buf[dataStart:dataEnd])
+		if target.invalid || target.blockAddID != 0 {
+			continue
+		}
+		uids := target.trackUIDs
+		if len(uids) > 0 && uids[0] == 0 {
+			// An explicit zero selects every track in the Segment (RFC 9559).
+			uids = trackUIDs
+			if len(uids) == 0 {
+				continue
+			}
+		}
+		var stats matroskaTagStats
+		var hasStats bool
+		if len(uids) == 0 {
+			uids = []uint64{0}
+			if target.present {
 				for name, value := range tags {
 					if value = strings.TrimSpace(value); value != "" {
 						generalTags[name] = value
 					}
 				}
 			}
+		} else {
+			stats, hasStats = parseMatroskaTagStatsWithExtras(tags, encodedDate, writingApp)
+			tagLanguage = strings.TrimSpace(tagLanguage)
+		}
+		for index, uid := range uids {
+			if index > 0 {
+				// Bound duplicated metadata assignments across additional targets.
+				cost := 1 + len(fields) + len(stats.extras)
+				if cost > *fanOutLeft {
+					break
+				}
+				*fanOutLeft -= cost
+			}
+			scopedTags.set(target, uid, fields)
 			// Selector-only tags project into General, but are not video encoder fallbacks.
-			if !target.present || target.blockAddID != 0 || target.nonTrackSelector && trackUID == 0 {
-				pos = dataEnd
+			if !target.present || target.nonTrackSelector && uid == 0 {
 				continue
 			}
-			if encoder, ok := tags["ENCODER"]; ok && encoder != "" {
-				key := trackUID
-				if key == 0 {
-					key = 0
+			set := &scopedTags.general
+			if uid != 0 {
+				set = scopedTags.tracks[uid]
+			}
+			if set != nil {
+				if encoder := set.get("Encoded_Library"); encoder != "" {
+					encodersByTrackUID[uid] = encoder
 				}
-				if cur := encodersByTrackUID[key]; cur == "" {
-					encodersByTrackUID[key] = encoder
-				} else if better := preferMatroskaEncoder(cur, encoder); better != cur {
-					encodersByTrackUID[key] = better
-				}
-				if trackUID == 0 && generalTags["ENCODER"] == "" {
-					generalTags["ENCODER"] = encoder
+				if settings := set.get("Encoded_Library_Settings"); settings != "" {
+					settingsByTrackUID[uid] = settings
 				}
 			}
-			settings := firstNonEmpty(tags["ENCODER_SETTINGS"], tags["ENCODER_OPTIONS"], tags["Encoded_Library_Settings"])
-			if settings != "" {
-				key := trackUID
-				if key == 0 {
-					key = 0
-				}
-				if settingsByTrackUID[key] == "" {
-					settingsByTrackUID[key] = settings
-				}
-			}
-			if trackUID > 0 {
-				if tagLanguage = strings.TrimSpace(tagLanguage); tagLanguage != "" && tags["LANGUAGE"] != "" && langsByTrackUID[trackUID] == "" {
-					langsByTrackUID[trackUID] = tagLanguage
-				}
-				stats, hasStats := parseMatroskaTagStats(tags, encodedDate, writingApp)
-				if creationTime := formatMatroskaTagEncodedDate(tags["CREATION_TIME"]); creationTime != "" {
-					stats.encodedDate = creationTime
-					stats.hasEncodedDate = true
-					hasStats = true
-				}
-				if vendorID := strings.TrimSpace(tags["VENDOR_ID"]); vendorID != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "VENDOR_ID", Val: vendorID})
-					hasStats = true
-				}
-				if comment := strings.TrimSpace(tags["COMMENT"]); comment != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "Comment", Val: comment})
-					hasStats = true
-				}
-				if encodedBy := strings.TrimSpace(tags["ENCODED_BY"]); encodedBy != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "EncodedBy", Val: encodedBy})
-					hasStats = true
-				}
-				if format := strings.TrimSpace(tags["FORMAT"]); format != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "FORMAT", Val: format})
-					hasStats = true
-				}
-				if filterChain := strings.TrimSpace(firstNonEmpty(tags["FILTER_CHAIN"], tags["FilterChain"])); filterChain != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "FilterChain", Val: filterChain})
-					hasStats = true
-				}
-				if source := strings.TrimSpace(tags["SOURCE"]); source != "" {
-					stats.extras = append(stats.extras, jsonKV{Key: "SOURCE", Val: source})
-					hasStats = true
-				} else if source := strings.TrimSpace(tags["Source"]); source != "" {
-					stats.source = source
-					stats.hasSource = true
-					hasStats = true
-				}
-				if sourceID := strings.TrimSpace(tags["SOURCE_ID"]); sourceID != "" {
-					if parsed, err := strconv.ParseInt(sourceID, 16, 64); err == nil && parsed > 0 {
-						stats.sourceID = parsed
-						stats.hasSourceID = true
-					} else {
-						stats.extras = append(stats.extras, jsonKV{Key: "SOURCE_ID", Val: sourceID})
-					}
-					hasStats = true
+			if uid != 0 {
+				if tagLanguage != "" && tags["LANGUAGE"] != "" && langsByTrackUID[uid] == "" {
+					langsByTrackUID[uid] = tagLanguage
 				}
 				if hasStats {
-					current := statsByTrackUID[trackUID]
+					current := statsByTrackUID[uid]
 					mergeMatroskaTagStats(&current, stats)
-					statsByTrackUID[trackUID] = current
+					statsByTrackUID[uid] = current
 				}
 			}
 		}
-		pos = dataEnd
 	}
 	return encodersByTrackUID, settingsByTrackUID, langsByTrackUID, statsByTrackUID, generalTags, scopedTags
 }
 
-// parseMatroskaTagsFromBuffer finds complete Tags elements in buf and merges
-// their legacy metadata, statistics, General fields, and TrackUID-scoped fields.
-func parseMatroskaTagsFromBuffer(buf []byte, encodedDate, writingApp string) (map[uint64]string, map[uint64]string, map[uint64]string, map[uint64]matroskaTagStats, map[string]string, matroskaScopedTags) {
-	encodersByTrackUID := map[uint64]string{}
-	settingsByTrackUID := map[uint64]string{}
-	langsByTrackUID := map[uint64]string{}
-	statsByTrackUID := map[uint64]matroskaTagStats{}
-	generalTags := map[string]string{}
-	var scopedTags matroskaScopedTags
-	pattern := []byte{0x12, 0x54, 0xC3, 0x67}
-	searchPos := 0
-	for searchPos+len(pattern) <= len(buf) {
-		index := bytes.Index(buf[searchPos:], pattern)
-		if index < 0 {
-			break
-		}
-		start := searchPos + index
-		size, sizeLen, ok := readVintSize(buf, start+len(pattern))
-		if !ok || size == unknownVintSize {
-			searchPos = start + 1
-			continue
-		}
-		dataStart := start + len(pattern) + sizeLen
-		dataEnd := dataStart + int(size)
-		if dataStart >= len(buf) || dataEnd > len(buf) {
-			searchPos = start + 1
-			continue
-		}
-		tagEncoders, tagSettings, tagLangs, tagStats, tagGeneral, tagScoped := parseMatroskaTags(buf[dataStart:dataEnd], encodedDate, writingApp)
-		for uid, enc := range tagEncoders {
-			if enc == "" {
-				continue
-			}
-			if cur := encodersByTrackUID[uid]; cur == "" {
-				encodersByTrackUID[uid] = enc
-			} else if better := preferMatroskaEncoder(cur, enc); better != cur {
-				encodersByTrackUID[uid] = better
-			}
-		}
-		for uid, settings := range tagSettings {
-			if settings != "" && settingsByTrackUID[uid] == "" {
-				settingsByTrackUID[uid] = settings
-			}
-		}
-		for uid, lang := range tagLangs {
-			if lang != "" && langsByTrackUID[uid] == "" {
-				langsByTrackUID[uid] = lang
-			}
-		}
-		for trackUID, stat := range tagStats {
-			current := statsByTrackUID[trackUID]
-			mergeMatroskaTagStats(&current, stat)
-			statsByTrackUID[trackUID] = current
-		}
-		for name, value := range tagGeneral {
-			if value != "" && generalTags[name] == "" {
-				generalTags[name] = value
-			}
-		}
-		mergeMatroskaScopedTags(&scopedTags, tagScoped)
-		searchPos = start + len(pattern)
+func parseMatroskaTagStatsWithExtras(tags map[string]string, encodedDate, writingApp string) (matroskaTagStats, bool) {
+	stats, hasStats := parseMatroskaTagStats(tags, encodedDate, writingApp)
+	if creationTime := formatMatroskaTagEncodedDate(tags["CREATION_TIME"]); creationTime != "" {
+		stats.encodedDate = creationTime
+		stats.hasEncodedDate = true
+		hasStats = true
 	}
-	return encodersByTrackUID, settingsByTrackUID, langsByTrackUID, statsByTrackUID, generalTags, scopedTags
+	if vendorID := strings.TrimSpace(tags["VENDOR_ID"]); vendorID != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "VENDOR_ID", Val: vendorID})
+		hasStats = true
+	}
+	if comment := strings.TrimSpace(tags["COMMENT"]); comment != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "Comment", Val: comment})
+		hasStats = true
+	}
+	if encodedBy := strings.TrimSpace(tags["ENCODED_BY"]); encodedBy != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "EncodedBy", Val: encodedBy})
+		hasStats = true
+	}
+	if format := strings.TrimSpace(tags["FORMAT"]); format != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "FORMAT", Val: format})
+		hasStats = true
+	}
+	if filterChain := strings.TrimSpace(firstNonEmpty(tags["FILTER_CHAIN"], tags["FilterChain"])); filterChain != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "FilterChain", Val: filterChain})
+		hasStats = true
+	}
+	if source := strings.TrimSpace(tags["SOURCE"]); source != "" {
+		stats.extras = append(stats.extras, jsonKV{Key: "SOURCE", Val: source})
+		hasStats = true
+	} else if source := strings.TrimSpace(tags["Source"]); source != "" {
+		stats.source = source
+		stats.hasSource = true
+		hasStats = true
+	}
+	if sourceID := strings.TrimSpace(tags["SOURCE_ID"]); sourceID != "" {
+		if parsed, err := strconv.ParseInt(sourceID, 16, 64); err == nil && parsed > 0 {
+			stats.sourceID = parsed
+			stats.hasSourceID = true
+		} else {
+			stats.extras = append(stats.extras, jsonKV{Key: "SOURCE_ID", Val: sourceID})
+		}
+		hasStats = true
+	}
+	return stats, hasStats
 }
 
-func preferMatroskaEncoder(current string, candidate string) string {
-	curScore := matroskaEncoderScore(current)
-	candScore := matroskaEncoderScore(candidate)
-	if candScore > curScore {
-		return candidate
-	}
-	return current
-}
+// readMatroskaSegmentTags uses Segment SeekHead entries when available. Its
+// unindexed fallback follows declared child boundaries and skips their payloads.
+func readMatroskaSegmentTags(r io.ReaderAt, head []byte, info *MatroskaInfo, trackUIDs []uint64) {
+	const maxHeaders = 32 << 10
+	const maxLinkedSeekHeads = 32
+	const headWindow = 16 << 20
+	const tailWindow = 32 << 20
+	segmentEnd := info.SegmentOffset + info.SegmentSize
+	parsedThrough := info.SegmentOffset + int64(info.segmentHeadEnd)
+	tailStart := segmentEnd - tailWindow
+	budget := uint64(maxEBMLElementReadBytes)
+	encodedDate := findField(info.General, "Encoded date")
+	writingApp := findField(info.General, "Writing application")
+	var scratch [12]byte // up to four ID bytes and eight size bytes
+	var cached []byte
+	var cacheStart int64
+	readsLeft := maxHeaders + maxLinkedSeekHeads
+	var readAheadLeft int64
+	inUnknownCluster := false
+	walkEnd := segmentEnd
 
-func matroskaEncoderScore(value string) int {
-	lower := strings.ToLower(strings.TrimSpace(value))
-	if lower == "" {
-		return -1000
+	readHeader := func(pos int64) (id, size uint64, start int64) {
+		header := scratch[:min(int64(len(scratch)), segmentEnd-pos)]
+		end := pos + int64(len(header))
+		switch {
+		case end <= int64(len(head)):
+			header = head[pos:end]
+		case pos >= cacheStart && end <= cacheStart+int64(len(cached)):
+			header = cached[pos-cacheStart : end-cacheStart]
+		default:
+			if readsLeft == 0 {
+				return 0, 0, 0
+			}
+			readsLeft--
+			if inUnknownCluster && readAheadLeft >= 64<<10 {
+				// Read nearby Cluster headers together. Large declared payloads
+				// are still skipped, and read-ahead has its own byte budget.
+				n := min(int64(64<<10), walkEnd-pos)
+				if n >= int64(len(header)) {
+					if cached == nil {
+						cached = make([]byte, 64<<10)
+					}
+					cacheStart = pos
+					readAheadLeft -= n
+					count, err := r.ReadAt(cached[:n], pos)
+					cached = cached[:count]
+					if count < len(header) || (err != nil && err != io.EOF) {
+						return 0, 0, 0
+					}
+					header = cached[:len(header)]
+					break
+				}
+			}
+			if n, err := r.ReadAt(header, pos); n != len(header) || (err != nil && err != io.EOF) {
+				return 0, 0, 0
+			}
+		}
+		id, idLen, ok := readVintID(header, 0)
+		if !ok || idLen > 4 {
+			return 0, 0, 0
+		}
+		size, sizeLen, ok := readVintSize(header, idLen)
+		start = pos + int64(idLen+sizeLen)
+		if !ok || (size != unknownVintSize && size > uint64(segmentEnd-start)) {
+			return 0, 0, 0
+		}
+		return id, size, start
 	}
-	score := 0
-	if strings.Contains(lower, "x264") {
-		score += 10
+
+	readTags := func(start int64, size uint64, trustedStats, indexed bool) {
+		if size == 0 || size > budget {
+			return
+		}
+		budget -= size
+		end := start + int64(size)
+		var payload []byte
+		if end <= int64(len(head)) {
+			payload = head[start:end]
+		} else {
+			payload = make([]byte, size)
+			n, err := r.ReadAt(payload, start)
+			if indexed && (n != len(payload) || (err != nil && err != io.EOF)) && size <= budget {
+				// Retry only the validated extent, with the same aggregate I/O budget.
+				budget -= size
+				n, err = r.ReadAt(payload, start)
+			}
+			if n != len(payload) || (err != nil && err != io.EOF) {
+				return
+			}
+		}
+		_, _, langs, stats, general, scoped := parseMatroskaTagsWithBudget(payload, encodedDate, writingApp, trackUIDs, &info.tagFanOutLeft)
+		applyMatroskaTagLanguages(info.Tracks, langs)
+		if trustedStats {
+			for uid, stat := range stats {
+				if info.tagStats == nil {
+					info.tagStats = make(map[uint64]matroskaTagStats)
+				}
+				current := info.tagStats[uid]
+				mergeMatroskaTagStats(&current, stat)
+				info.tagStats[uid] = current
+			}
+		} else {
+			// Tail-only tags can supply source metadata, but no numeric measurements.
+			info.tagStats = mergeMatroskaTailTagStats(info.tagStats, stats)
+		}
+		for name, value := range general {
+			if info.generalTags == nil {
+				info.generalTags = make(map[string]string)
+			}
+			if info.generalTags[name] == "" {
+				info.generalTags[name] = value
+			}
+		}
+		mergeMatroskaScopedTags(&info.scopedTags, scoped)
 	}
-	if strings.Contains(lower, "x265") {
-		score += 10
+
+	if segmentEnd > parsedThrough {
+		// SeekHead indexes all Tags elements in a conforming Segment. Validate
+		// each declared offset before relying on the index and apply in file order.
+		direct := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDTags)
+		slices.Sort(direct)
+		positions := direct
+		links := findMatroskaSeekPositions(head, int(info.SegmentOffset), mkvIDSeekHead)
+		if len(links) > 0 {
+			positions = slices.Clone(direct)
+			seen := make(map[uint64]bool)
+			remaining := uint64(mkvMaxScan)
+			for i := 0; i < len(links) && len(seen) < maxLinkedSeekHeads && remaining > 0; i++ {
+				offset := links[i]
+				if offset >= uint64(info.SegmentSize) || seen[offset] {
+					continue
+				}
+				seen[offset] = true
+				id, size, start := readHeader(info.SegmentOffset + int64(offset))
+				if id != mkvIDSeekHead || size == 0 || size > remaining {
+					continue
+				}
+				remaining -= size
+				end := start + int64(size)
+				var index []byte
+				if end <= int64(len(head)) {
+					index = head[start:end]
+				} else {
+					index = make([]byte, size)
+					if n, err := r.ReadAt(index, start); n != len(index) || (err != nil && err != io.EOF) {
+						continue
+					}
+				}
+				positions = append(positions, parseMatroskaSeekHeadPositions(index, mkvIDTags)...)
+				links = append(links, parseMatroskaSeekHeadPositions(index, mkvIDSeekHead)...)
+			}
+		}
+		slices.Sort(positions)
+		positions = slices.Compact(positions)
+		type tagExtent struct {
+			start       int64
+			size        uint64
+			directIndex bool
+		}
+		extents := make([]tagExtent, 0, min(len(positions), maxHeaders))
+		for _, offset := range positions[:min(len(positions), maxHeaders)] {
+			if offset >= uint64(info.SegmentSize) {
+				break
+			}
+			pos := info.SegmentOffset + int64(offset)
+			id, size, start := readHeader(pos)
+			if id != mkvIDTags || size == 0 || size == unknownVintSize {
+				break
+			}
+			_, directIndex := slices.BinarySearch(direct, offset)
+			extents = append(extents, tagExtent{start, size, directIndex})
+		}
+		if len(extents) > 0 && len(extents) == len(positions) {
+			for _, extent := range extents {
+				end := extent.start + int64(extent.size)
+				// Linked indexes accelerate the fallback with the same
+				// windows and numeric authority as the Segment walk.
+				if end > parsedThrough && (extent.directIndex || end <= headWindow || extent.start >= tailStart) {
+					readTags(extent.start, extent.size, extent.directIndex || end <= headWindow, true)
+				}
+			}
+			return
+		}
 	}
-	if strings.Contains(lower, "core ") {
-		score += 3
+
+	// Prefilter the unindexed windows with the Tags header and its first
+	// child. Segment boundaries are still required before applying metadata.
+	if tailStart > headWindow {
+		const headerOverlap = 4 + 8 + 2 - 1 // Tags ID, size VINT, and first child ID.
+		tagsID := []byte{0x12, 0x54, 0xC3, 0x67}
+		mayContainTags := func(window []byte, offset int64) bool {
+			for {
+				i := bytes.Index(window, tagsID)
+				if i < 0 {
+					return false
+				}
+				offset += int64(i + len(tagsID))
+				window = window[i+len(tagsID):]
+				size, width, ok := readVintSize(window, 0)
+				start := offset + int64(width)
+				if !ok || size == 0 || size > budget || size > uint64(segmentEnd-start) {
+					continue
+				}
+				end := start + int64(size)
+				if end > headWindow && start < tailStart {
+					continue
+				}
+				id, idWidth, ok := readVintID(window, width)
+				if ok && uint64(idWidth) < size && (id == mkvIDTag || id == mkvIDCRC32 || id == 0xEC) { // Void
+					return true
+				}
+			}
+		}
+		readWindow := func(start, end int64) bool {
+			window := make([]byte, end-start)
+			n, err := r.ReadAt(window, start)
+			return n != len(window) || (err != nil && err != io.EOF) || mayContainTags(window, start)
+		}
+		if !readWindow(tailStart-headerOverlap, segmentEnd) {
+			headStart := max(info.SegmentOffset, int64(len(head))-headerOverlap)
+			if !mayContainTags(head[info.SegmentOffset:], info.SegmentOffset) && !readWindow(headStart, headWindow) {
+				return
+			}
+			walkEnd = headWindow
+		}
 	}
-	if strings.HasPrefix(lower, "x264 - ") || strings.HasPrefix(lower, "x265 - ") {
-		score += 3
+
+	readsLeft = maxHeaders
+	readAheadLeft = tailWindow
+	pos := info.SegmentOffset
+	for pos < walkEnd && budget != 0 {
+		id, size, start := readHeader(pos)
+		if id == 0 || id == mkvIDSegment || id == mkvIDEBML {
+			return
+		}
+		if size == unknownVintSize {
+			if id != mkvIDCluster {
+				return
+			}
+			// An unknown-sized Cluster ends at the next Segment-level element.
+			// Walk its immediate children to find that boundary.
+			parsedThrough = min(parsedThrough, pos)
+			inUnknownCluster = true
+			pos = start
+			continue
+		}
+		switch id {
+		case mkvIDCluster, mkvIDSeekHead, mkvIDInfo, mkvIDTracks, mkvIDChapters, mkvIDAttachments, mkvIDTags, mkvIDCues:
+			inUnknownCluster = false
+		}
+		pos = start + int64(size)
+		if id == mkvIDTags && pos > parsedThrough && (pos <= headWindow || start >= tailStart) {
+			readTags(start, size, pos <= headWindow, false)
+		}
 	}
-	if strings.HasPrefix(lower, "lavf") {
-		score++
-	}
-	// Prefer codec encoder identifiers over muxer/toolchain names.
-	if strings.Contains(lower, "lavc") || strings.Contains(lower, "ffmpeg") {
-		score -= 5
-	}
-	return score
 }
 
 // matroskaTagTarget identifies the stream or file scope selected by a Tags
 // element's Target metadata.
 type matroskaTagTarget struct {
 	nonTrackSelector bool
-	trackUID         uint64
+	trackUIDs        []uint64
 	blockAddID       uint64
 	present          bool
+	invalid          bool
 }
 
 // parseMatroskaTag decodes one Tag, returning its target, raw values,
@@ -3929,6 +3995,9 @@ func parseMatroskaTag(buf []byte) (matroskaTagTarget, map[string]string, []matro
 		}
 		size, sizeLen, ok := readVintSize(buf, pos+idLen)
 		if !ok {
+			if id == mkvIDTagTargets {
+				target = matroskaTagTarget{present: true, invalid: true}
+			}
 			break
 		}
 		dataStart := pos + idLen + sizeLen
@@ -3938,7 +4007,11 @@ func parseMatroskaTag(buf []byte) (matroskaTagTarget, map[string]string, []matro
 		}
 		switch id {
 		case mkvIDTagTargets:
-			target = parseMatroskaTagTargets(buf[dataStart:dataEnd])
+			if size == unknownVintSize || size > uint64(len(buf)-dataStart) {
+				target = matroskaTagTarget{present: true, invalid: true}
+			} else {
+				target = parseMatroskaTagTargets(buf[dataStart:dataEnd])
+			}
 		case mkvIDSimpleTag:
 			parseMatroskaSimpleTagTree(buf[dataStart:dataEnd], nil, tags, &fields, &tagLanguage)
 		}
@@ -3955,31 +4028,40 @@ func parseMatroskaTagTargets(buf []byte) matroskaTagTarget {
 	for pos < len(buf) {
 		id, idLen, ok := readVintID(buf, pos)
 		if !ok {
+			target.invalid = true
 			break
 		}
 		size, sizeLen, ok := readVintSize(buf, pos+idLen)
 		if !ok {
+			target.invalid = true
 			break
 		}
 		dataStart := pos + idLen + sizeLen
-		dataEnd := dataStart + int(size)
-		if size == unknownVintSize || dataEnd > len(buf) {
-			dataEnd = len(buf)
+		if size == unknownVintSize || size > uint64(len(buf)-dataStart) {
+			target.invalid = true
+			break
 		}
+		dataEnd := dataStart + int(size)
 		switch id {
 		case mkvIDTagTrackUID:
 			if value, ok := readUnsigned(buf[dataStart:dataEnd]); ok {
-				target.trackUID = value
+				target.trackUIDs = append(target.trackUIDs, value)
+			} else {
+				target.invalid = true
 			}
 		case mkvIDTagEditionUID, mkvIDTagChapterUID, mkvIDTagAttachmentUID:
 			target.nonTrackSelector = true
 		case mkvIDTagBlockAddIDValue:
 			if value, ok := readUnsigned(buf[dataStart:dataEnd]); ok {
 				target.blockAddID = value
+			} else {
+				target.invalid = true
 			}
 		}
 		pos = dataEnd
 	}
+	slices.Sort(target.trackUIDs)
+	target.trackUIDs = slices.Compact(target.trackUIDs)
 	return target
 }
 
@@ -4401,98 +4483,6 @@ func mergeMatroskaAttachmentNames(initial, rescanned []string) []string {
 	return out
 }
 
-// matroskaTagsHaveData reports whether a bounded Tags read produced any
-// publishable metadata and can therefore suppress the head-scan fallback.
-func matroskaTagsHaveData(encoders, settings, langs map[uint64]string, stats map[uint64]matroskaTagStats, general map[string]string) bool {
-	return len(encoders) > 0 || len(settings) > 0 || len(langs) > 0 || len(stats) > 0 || len(general) > 0
-}
-
-// matroskaHasCompleteTagLanguages reports whether every audio stream lacking a
-// TrackEntry language has a track-scoped candidate language.
-func matroskaHasCompleteTagLanguages(streams []Stream, langs map[uint64]string) bool {
-	for _, stream := range streams {
-		language, _ := canonicalSeedValue(stream, "Language")
-		if stream.Kind != StreamAudio || language != "" {
-			continue
-		}
-		uid := streamTrackUID(stream)
-		if uid == 0 || langs[uid] == "" {
-			return false
-		}
-	}
-	return true
-}
-
-// matroskaHasCompleteCombinedTagStats evaluates completeness after merging
-// candidate measurements with already-published per-track statistics.
-func matroskaHasCompleteCombinedTagStats(streams []Stream, existing, candidate map[uint64]matroskaTagStats) bool {
-	combined := make(map[uint64]matroskaTagStats, len(existing)+len(candidate))
-	maps.Copy(combined, existing)
-	for uid, stat := range candidate {
-		current := combined[uid]
-		mergeMatroskaTagStats(&current, stat)
-		combined[uid] = current
-	}
-	return matroskaHasCompleteTagStats(streams, combined)
-}
-
-// matroskaHasCompleteTagEncoders reports whether each supported stream has the
-// encoder metadata it can consume from either TrackEntry metadata or
-// track-scoped Tags. AVC also consumes encoder settings.
-func matroskaHasCompleteTagEncoders(streams []Stream, encoders, settings map[uint64]string) bool {
-	for _, stream := range streams {
-		format := findField(stream.Fields, "Format")
-		uid := streamTrackUID(stream)
-		switch {
-		case stream.Kind == StreamVideo && format == "AVC":
-			if findField(stream.Fields, "Writing library") == "" && (uid == 0 || encoders[uid] == "") {
-				return false
-			}
-			if findField(stream.Fields, "Encoding settings") == "" && (uid == 0 || settings[uid] == "") {
-				return false
-			}
-		case stream.Kind == StreamAudio && (format == "AC-3" || format == "E-AC-3" || format == "FLAC" || format == "Opus"):
-			if findField(stream.Fields, "Writing library") == "" && (uid == 0 || encoders[uid] == "") {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// mergeMatroskaTagEncoders preserves head-only tracks while allowing a more
-// codec-specific tail encoder value to replace a generic one for the same UID.
-func mergeMatroskaTagEncoders(dst, src map[uint64]string) map[uint64]string {
-	if dst == nil && len(src) > 0 {
-		dst = make(map[uint64]string, len(src))
-	}
-	for uid, candidate := range src {
-		if candidate == "" {
-			continue
-		}
-		if current := dst[uid]; current == "" {
-			dst[uid] = candidate
-		} else {
-			dst[uid] = preferMatroskaEncoder(current, candidate)
-		}
-	}
-	return dst
-}
-
-// mergeMatroskaTagValues fills missing per-track values without replacing
-// values parsed from an earlier, more authoritative window.
-func mergeMatroskaTagValues(dst, src map[uint64]string) map[uint64]string {
-	if dst == nil && len(src) > 0 {
-		dst = make(map[uint64]string, len(src))
-	}
-	for uid, value := range src {
-		if value != "" && dst[uid] == "" {
-			dst[uid] = value
-		}
-	}
-	return dst
-}
-
 // parseMatroskaSimpleTagTree walks nested SimpleTag elements, retaining their
 // slash-delimited raw paths and normalized projections. The first non-und
 // LANGUAGE element supplies tagLanguage.
@@ -4542,11 +4532,7 @@ func parseMatroskaSimpleTagTree(buf []byte, parent []string, tags map[string]str
 	path := append(append([]string(nil), parent...), name)
 	if name != "" && value != "" {
 		rawName := strings.Join(path, "/")
-		if rawName == "ENCODER" {
-			tags[rawName] = preferMatroskaEncoder(tags[rawName], value)
-		} else {
-			tags[rawName] = value
-		}
+		tags[rawName] = value
 		if name == "LANGUAGE" && language != "" && tagLanguage != nil && *tagLanguage == "" {
 			*tagLanguage = language
 		}
@@ -4815,14 +4801,7 @@ func mergeMatroskaTailTagStats(head, tail map[uint64]matroskaTagStats) map[uint6
 	}
 	for uid, stat := range tail {
 		current, exists := head[uid]
-		if !exists {
-			if stat.hasSource || stat.hasSourceID {
-				head[uid] = stat
-			}
-			continue
-		}
-		if !current.trusted && (stat.hasSource || stat.hasSourceID) {
-			head[uid] = stat
+		if !exists && !stat.hasSource && !stat.hasSourceID {
 			continue
 		}
 		mergeMatroskaTagStats(&current, matroskaTagStats{
@@ -4835,8 +4814,8 @@ func mergeMatroskaTailTagStats(head, tail map[uint64]matroskaTagStats) map[uint6
 	return head
 }
 
-// applyMatroskaEncoders applies track-scoped encoder tags to compatible video
-// and audio streams and exposes parsed FLAC library components.
+// normalizeMatroskaLavcFLAC uses genuine encoder evidence to interpret known
+// FLAC layout conventions.
 func normalizeMatroskaLavcFLAC(stream *Stream, encoder string) {
 	if stream == nil {
 		return
@@ -4872,103 +4851,23 @@ func normalizeMatroskaLavcFLAC(stream *Stream, encoder string) {
 	}
 }
 
-func applyMatroskaEncoders(streams []Stream, encodersByTrackUID map[uint64]string, settingsByTrackUID map[uint64]string) {
-	for i := range streams {
-		if streams[i].Kind == StreamAudio {
-			encoder := firstNonEmpty(findField(streams[i].Fields, "Writing library"), matroskaStreamDisplay(streams[i], "Writing library"))
-			normalizeMatroskaLavcFLAC(&streams[i], encoder)
-		}
+func applyMatroskaEncoderTag(stream *Stream, encoder, settings string) {
+	if settings != "" && !streamHasCanonicalStructuredField(*stream, "Encoded_Library_Settings") {
+		replaceCanonicalSeedFill(stream, "Encoded_Library_Settings", settings, "Encoding settings", settings)
 	}
-	if len(encodersByTrackUID) == 0 && len(settingsByTrackUID) == 0 {
+	if encoder == "" || streamHasCanonicalStructuredField(*stream, "Encoded_Library") || stream.matroskaDeferredFacts.Value("Encoded_Library") != "" {
 		return
 	}
-
-	encList := make([]string, 0, len(encodersByTrackUID))
-	for _, v := range encodersByTrackUID {
-		if v != "" {
-			encList = append(encList, v)
-		}
+	format := firstNonEmpty(matroskaStreamScalar(*stream, "Format"), findField(stream.Fields, "Format"))
+	library := encoderLibrary{raw: encoder}
+	if format == "FLAC" {
+		library.name, library.version, library.date = splitFLACEncodedLibrary(encoder)
 	}
-
-	for i := range streams {
-		uid := streamTrackUID(streams[i])
-		enc := encodersByTrackUID[uid]
-		settings := settingsByTrackUID[uid]
-		audioFormat := ""
-		if streams[i].Kind == StreamAudio {
-			audioFormat = findField(streams[i].Fields, "Format")
-		}
-		if streams[i].Kind == StreamVideo {
-			if enc == "" {
-				enc = encodersByTrackUID[0]
-			}
-			if settings == "" {
-				settings = settingsByTrackUID[0]
-			}
-			lowerEnc := strings.ToLower(enc)
-			// Avoid tagging muxing apps as a codec encoder; keep this conservative.
-			isCodecEncoder := strings.Contains(lowerEnc, "x264") || strings.Contains(lowerEnc, "x265") || strings.Contains(lowerEnc, "svt-av1") || strings.Contains(lowerEnc, "elemental h.264") || strings.Contains(lowerEnc, "avc coding")
-			if isCodecEncoder && enc != "" && findField(streams[i].Fields, "Writing library") == "" {
-				streams[i].Fields = appendFieldUnique(streams[i].Fields, Field{Name: "Writing library", Value: enc})
-				replaceCanonicalSeedFill(&streams[i], "Encoded_Library", canonicalEncodedLibrary(enc), "Writing library", enc)
-			}
-			format := findField(streams[i].Fields, "Format")
-			if settings != "" && (isCodecEncoder || format == "AV1") && findField(streams[i].Fields, "Encoding settings") == "" {
-				streams[i].Fields = appendFieldUnique(streams[i].Fields, Field{Name: "Encoding settings", Value: settings})
-				replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Settings", settings, "Encoding settings", settings)
-			}
-		}
-		if streams[i].Kind == StreamAudio && enc != "" && (audioFormat == "FLAC" || audioFormat == "AC-3" || audioFormat == "E-AC-3") {
-			existingEncoder := findField(streams[i].Fields, "Writing library")
-			if existingEncoder != "" {
-				continue
-			}
-			replaceCanonicalSeedFill(&streams[i], "Encoded_Library", enc, "Writing library", enc)
-			if audioFormat == "AC-3" && strings.Contains(enc, "ac3_fixed") {
-				replaceCanonicalSeedFill(&streams[i], "BitDepth", "16", "", "")
-			}
-			normalizeMatroskaLavcFLAC(&streams[i], enc)
-			if name, version, date := splitFLACEncodedLibrary(enc); name != "" {
-				replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Name", name, "", "")
-				if version != "" {
-					replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Version", version, "", "")
-				}
-				if date != "" {
-					replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Date", date, "", "")
-				}
-			}
-		}
-		if streams[i].Kind == StreamAudio && audioFormat == "Opus" && enc != "" {
-			streams[i].Fields = setFieldValue(streams[i].Fields, "Writing library", enc)
-			replaceCanonicalSeedFill(&streams[i], "Encoded_Library", canonicalEncodedLibrary(enc), "Writing library", enc)
-			if settings != "" {
-				streams[i].Fields = setFieldValue(streams[i].Fields, "Encoding settings", settings)
-				replaceCanonicalSeedFill(&streams[i], "Encoded_Library_Settings", settings, "Encoding settings", settings)
-			}
-		}
-		if streams[i].Kind == StreamText && enc != "" && !strings.HasPrefix(strings.ToLower(enc), "lavf") {
-			streams[i].Fields = setFieldValue(streams[i].Fields, "Writing library", enc)
-			replaceCanonicalSeedFill(&streams[i], "Encoded_Library", canonicalEncodedLibrary(enc), "Writing library", enc)
-		}
+	library.replace(stream)
+	if format == "AC-3" && strings.Contains(encoder, "ac3_fixed") {
+		replaceCanonicalSeedFill(stream, "BitDepth", "16", "", "")
 	}
-
-	// Audio: use any encoder hint when present (e.g. qaac) and fall back to a global AAC encoder token.
-	audioEncoder := selectEncoder(encList, "aac")
-	if audioEncoder == "" {
-		audioEncoder = selectEncoder(encList, "qaac")
-	}
-	if audioEncoder != "" {
-		for i := range streams {
-			if streams[i].Kind != StreamAudio {
-				continue
-			}
-			if findField(streams[i].Fields, "Writing library") != "" {
-				continue
-			}
-			streams[i].Fields = appendFieldUnique(streams[i].Fields, Field{Name: "Writing library", Value: audioEncoder})
-			replaceCanonicalSeedFill(&streams[i], "Encoded_Library", canonicalEncodedLibrary(audioEncoder), "Writing library", audioEncoder)
-		}
-	}
+	normalizeMatroskaLavcFLAC(stream, encoder)
 }
 
 // applyMatroskaTagLanguages fills missing canonical track languages from tag
@@ -5007,17 +4906,6 @@ func applyMatroskaTagLanguages(streams []Stream, langsByTrackUID map[uint64]stri
 			replaceCanonicalSeedFill(&streams[i], "Language", code, "Language", display)
 		}
 	}
-}
-
-func selectEncoder(encoders []string, token string) string {
-	token = strings.ToLower(token)
-	for _, encoder := range encoders {
-		lower := strings.ToLower(encoder)
-		if strings.Contains(lower, token) {
-			return encoder
-		}
-	}
-	return ""
 }
 
 func parseAACProfileFromASC(payload []byte) (string, int, bool) {

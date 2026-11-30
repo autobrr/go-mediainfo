@@ -11,7 +11,6 @@ import (
 // PCM audio stream without consulting legacy display or JSON projections.
 type matroskaPCMCanonicalFacts struct {
 	codecID                string
-	codecName              string
 	trackName              string
 	languageCode           string
 	displayLanguage        string
@@ -36,7 +35,6 @@ type matroskaPCMCanonicalFacts struct {
 type matroskaFallbackAudioCanonicalFacts struct {
 	format          string
 	codecID         string
-	codecName       string
 	trackName       string
 	languageCode    string
 	displayLanguage string
@@ -106,9 +104,6 @@ func matroskaFallbackAudioCanonicalSeed(facts matroskaFallbackAudioCanonicalFact
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}
@@ -225,9 +220,6 @@ func matroskaPCMCanonicalSeed(facts matroskaPCMCanonicalFacts) []fieldEntry {
 	builder.Structured("Delay", "0.000")
 	builder.Structured("Delay_Source", "Container")
 	builder.Structured("Video_Delay", "0.000")
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-	}
 	if facts.trackName != "" {
 		builder.Fill("Title", facts.trackName, "Title", facts.trackName)
 	}

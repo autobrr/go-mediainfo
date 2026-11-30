@@ -595,6 +595,13 @@ func applyJSONExtras(fields []jsonKV, extras map[string]string, rawExtras map[st
 	if len(extras) == 0 && len(rawExtras) == 0 {
 		return fields
 	}
+	if _, hasLibrary := extras["Encoded_Library"]; hasLibrary {
+		// Structured input owns the whole library tuple. A friendly row
+		// supplies components only when no source library was exported.
+		fields = slices.DeleteFunc(fields, func(field jsonKV) bool {
+			return field.Key == "Encoded_Library_Name" || field.Key == "Encoded_Library_Version"
+		})
+	}
 	index := map[string]int{}
 	for i, field := range fields {
 		index[field.Key] = i
@@ -751,19 +758,19 @@ func splitEncodedLibrary(value string) (string, string) {
 	if value == "Zencoder Video Encoding System" {
 		return value, ""
 	}
-	if strings.HasPrefix(value, "x264") {
-		trimmed := strings.TrimPrefix(value, "x264 - ")
-		trimmed = strings.TrimPrefix(trimmed, "x264 ")
-		return "x264", strings.TrimLeft(trimmed, " \t\r\n")
-	}
-	if strings.HasPrefix(value, "x265") {
-		if rest, ok := strings.CutPrefix(value, "x265 - "); ok {
-			return "x265", strings.TrimSpace(rest)
+	// Only the exact encoder token identifies the family; names such as
+	// x264pro are distinct products.
+	for _, name := range []string{"x264", "x265"} {
+		if value == name {
+			return name, ""
 		}
-		if rest, ok := strings.CutPrefix(value, "x265 "); ok {
-			return "x265", strings.TrimSpace(rest)
+		if rest, ok := strings.CutPrefix(value, name+" "); ok {
+			rest = strings.TrimPrefix(rest, "- ")
+			if name == "x265" {
+				return name, strings.TrimSpace(rest)
+			}
+			return name, strings.TrimLeft(rest, " \t\r\n")
 		}
-		return "x265", ""
 	}
 	return "", ""
 }

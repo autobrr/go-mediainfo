@@ -274,6 +274,27 @@ func TestParseMatroskaTagsUsesTargetsAndIgnoresMissingTargets(t *testing.T) {
 	}
 }
 
+func TestParseMatroskaTagsRejectsMalformedTargetSize(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets []byte
+		want    string
+	}{
+		{name: "absent", want: "Tool"},
+		{name: "invalid size", targets: append(buildMatroskaID(mkvIDTagTargets), 0x00)},
+		{name: "missing size", targets: buildMatroskaID(mkvIDTagTargets)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := append(buildMatroskaSimpleTag("ENCODER", "Tool"), tc.targets...)
+			tag := buildMatroskaElement(mkvIDTag, payload)
+			_, _, _, _, _, scoped := parseMatroskaTags(tag, "", "")
+			if got := scoped.general.get("Encoded_Library"); got != tc.want {
+				t.Fatalf("General encoder = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestApplyMatroskaTrackTagsSeedsKnownCompatibilityField(t *testing.T) {
 	builder := newCanonicalStreamBuilder(StreamAudio)
 	builder.Structured("UniqueID", "42")

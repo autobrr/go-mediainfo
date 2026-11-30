@@ -420,7 +420,7 @@ func mp4VendorName(v uint32) string {
 	}
 	var b [4]byte
 	binary.BigEndian.PutUint32(b[:], v)
-	return string(b[:])
+	return sanitizeMatroskaTagValue(strings.ToValidUTF8(string(b[:]), "\uFFFD"))
 }
 
 // applyExtraNames encodes only the appended metadata range and gives each

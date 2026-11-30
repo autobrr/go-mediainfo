@@ -11,7 +11,6 @@ import (
 // needed to build one Vorbis stream without legacy JSON or display recovery.
 type matroskaVorbisCanonicalFacts struct {
 	codecID                string
-	codecName              string
 	trackName              string
 	languageCode           string
 	displayLanguage        string
@@ -95,20 +94,7 @@ func matroskaVorbisCanonicalSeed(facts matroskaVorbisCanonicalFacts) []fieldEntr
 	if facts.codec.encoder != "" {
 		builder.Fill("Encoded_Application", facts.codec.encoder, "Writing application", facts.codec.encoder)
 	}
-	if facts.codec.vendor != "" {
-		builder.Fill("Encoded_Library", facts.codec.vendor, "Writing library", facts.codec.vendor)
-		name, version, date := splitMatroskaVorbisLibrary(facts.codec.vendor)
-		builder.Structured("Encoded_Library_Name", name)
-		builder.Structured("Encoded_Library_Version", version)
-		builder.Structured("Encoded_Library_Date", date)
-	}
-	if facts.codecName != "" && strings.Contains(facts.codecName, "Lavc") {
-		if facts.codec.vendor == "" {
-			builder.Fill("Encoded_Library", canonicalEncodedLibrary(facts.codecName), "Writing library", facts.codecName)
-		} else {
-			builder.Text("Writing library", facts.codecName)
-		}
-	}
+	vorbisEncoderLibrary(facts.codec.vendor, StreamAudio).fill(builder)
 	if facts.codec.applicationURL != "" {
 		builder.StructuredNode("extra", structuredNode{Kind: structuredObject, Object: []structuredMember{{
 			Key: "Encoded_Application_Url", Value: structuredNode{Kind: structuredString, Text: facts.codec.applicationURL},

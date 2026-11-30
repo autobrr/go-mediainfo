@@ -302,7 +302,9 @@ func makeMPEG2GOPHeader(closed bool) []byte {
 
 func TestRawTextTMPGEncLibraryNormalization(t *testing.T) {
 	const input = "encoded by TMPGEnc (ver. 2.59.47.155)"
-	if got := formatRawTextEncodedLibrary(input); got != "TMPGEnc 2.59.47.155" {
-		t.Fatalf("formatRawTextEncodedLibrary() = %q", got)
+	var parser mpeg2VideoParser
+	parser.consumeEncoderUserData([]byte(input))
+	if got := parser.finalize().encoderLibrary().display(""); got != "TMPGEnc 2.59.47.155" {
+		t.Fatalf("Writing library = %q", got)
 	}
 }

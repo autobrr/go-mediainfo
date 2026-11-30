@@ -103,6 +103,7 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 	for _, streamIndex := range streamIndexes {
 		stream := &store.streams[streamIndex]
 		structured := storedScalarValues(stream)
+		library := encoderLibraryDisplay(stream, structured)
 		if stream.Kind == StreamGeneral {
 			totalFileSize, _ = strconv.ParseInt(structured["FileSize"], 10, 64)
 		}
@@ -145,6 +146,14 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 				continue
 			}
 			value := rawTextValue(version, stream.Kind, rule.Label, entry.Value.Text, structured, totalFileSize)
+			switch rule.Label {
+			case "Encoded_Library/String":
+				value = firstNonEmpty(library, entry.Value.Text)
+			case "Encoded_Application/String":
+				if generalFormat == "Matroska" {
+					value = firstNonEmpty(structured["Encoded_Application"], entry.Value.Text)
+				}
+			}
 			if known && value == "" {
 				continue
 			}
@@ -176,6 +185,7 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 		appendDerived("CodecID/Info", codec.Info)
 		appendDerived("CodecID/Hint", codec.Hint)
 		appendDerived("ServiceKind/String", formatRawTextServiceKind(structured["ServiceKind"]))
+		appendDerived("Encoded_Library/String", library)
 		for _, derived := range rawTextStructuredDerivations(version, stream.Kind, structured, totalFileSize) {
 			appendDerived(derived.Label, derived.Value)
 		}
@@ -724,7 +734,6 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 		appendField("StreamSize/String", rawStreamSizeValue(kind, size, totalFileSize, structured["ElementCount"]))
 	}
 	appendField("Encoded_Library_Settings", structured["Encoded_Library_Settings"])
-	appendField("Encoded_Library/String", formatRawTextEncodedLibraryForStream(structured["Encoded_Library"], structured))
 	appendField("matrix_coefficients", structured["matrix_coefficients"])
 	appendField("colour_range", structured["colour_range"])
 	appendField("colour_primaries", structured["colour_primaries"])
@@ -1262,11 +1271,6 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 	case "BitRate_Mode/String", "OverallBitRate_Mode/String":
 		key := strings.TrimSuffix(label, "/String")
 		return formatRawTextMode(firstNonEmpty(structured[key], display), "CBR", "VBR")
-	case "Encoded_Library/String":
-		if value := structured["Encoded_Library"]; value != "" {
-			display = value
-		}
-		return formatRawTextEncodedLibraryForStream(display, structured)
 	case "Encoded_Application/String":
 		if name, version := structured["Encoded_Application_Name"], structured["Encoded_Application_Version"]; name != "" && version != "" {
 			return name + " " + version
@@ -1534,94 +1538,6 @@ func formatRawTextLanguage(code string) string {
 		return code
 	}
 	return formatLanguageSuffix(primary, suffix)
-}
-
-// formatRawTextEncodedLibrary normalizes canonical encoder identifiers and
-// version strings to MediaInfo's raw library/date spelling.
-func formatRawTextEncodedLibrary(display string) string {
-	if suffix, ok := strings.CutPrefix(display, "x264 - "); ok {
-		return "x264 " + suffix
-	}
-	if suffix, ok := strings.CutPrefix(display, "x265 - "); ok {
-		return "x265 " + suffix
-	}
-	if strings.HasPrefix(display, "XviD") {
-		if version, date, ok := xvidLibraryVersionDate(display); ok {
-			value := "XviD " + version
-			if date != "" {
-				value += " (" + date + ")"
-			}
-			return value
-		}
-	}
-	if strings.HasPrefix(display, "DivX") {
-		if version, date, ok := divxLibraryVersionDate(display); ok {
-			value := "DivX " + version
-			if date != "" {
-				value += " (" + date + ")"
-			}
-			return value
-		}
-	}
-	if strings.HasPrefix(display, "libmakemkv v") {
-		return strings.Replace(display, "libmakemkv v", "libmakemkv ", 1)
-	}
-	if strings.HasPrefix(display, "encoded by TMPGEnc ") {
-		value := strings.TrimPrefix(display, "encoded by ")
-		if version, ok := strings.CutPrefix(value, "TMPGEnc (ver. "); ok {
-			return "TMPGEnc " + strings.TrimSuffix(version, ")")
-		}
-		return value
-	}
-	if rest, ok := strings.CutPrefix(display, "Xiph.Org libVorbis I "); ok {
-		date := rest
-		if prefix, _, found := strings.Cut(rest, " "); found {
-			date = prefix
-		}
-		if len(date) == 8 {
-			formattedDate := fmt.Sprintf("%s-%s-%s", date[:4], date[4:6], date[6:])
-			switch rest {
-			case "20020717":
-				return "libVorbis 1.0 (" + formattedDate + ")"
-			case date:
-				return "libVorbis " + date + " (" + formattedDate + ")"
-			default:
-				suffix := strings.TrimSpace(strings.TrimPrefix(rest, date))
-				return "libVorbis " + suffix + " (" + rest + ")"
-			}
-		}
-	}
-	if rest, ok := strings.CutPrefix(display, "AO; aoTuV "); ok {
-		if open, closeIndex := strings.IndexByte(rest, '['), strings.IndexByte(rest, ']'); open >= 0 && closeIndex > open {
-			version := strings.TrimSpace(rest[:open])
-			date := rest[open+1 : closeIndex]
-			if len(date) == 8 {
-				formattedDate := fmt.Sprintf("%s-%s-%s", date[:4], date[4:6], date[6:])
-				if version == "" {
-					return "aoTuV " + date + " (" + formattedDate + ")"
-				}
-				return "aoTuV " + version + "  (" + formattedDate + ")"
-			}
-		}
-	}
-	value := strings.TrimPrefix(display, "reference ")
-	parts := strings.Fields(value)
-	if len(parts) == 3 && strings.HasPrefix(parts[0], "libFLAC") && len(parts[2]) == 8 {
-		if _, err := strconv.Atoi(parts[2]); err == nil {
-			return fmt.Sprintf("%s %s (%s-%s-%s)", parts[0], parts[1], parts[2][:4], parts[2][4:6], parts[2][6:])
-		}
-	}
-	return display
-}
-
-func formatRawTextEncodedLibraryForStream(display string, structured map[string]string) string {
-	if rawTextOggStream(structured) {
-		switch structured["Format"] {
-		case "Theora", "Vorbis":
-			return formatOggLibraryDisplay(structured["Format"], display)
-		}
-	}
-	return formatRawTextEncodedLibrary(display)
 }
 
 // rawTextOggStream identifies Ogg codec streams from container projection

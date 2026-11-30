@@ -43,6 +43,28 @@ func TestParseX265InfoStringTrailingNUL(t *testing.T) {
 	}
 }
 
+func TestParseX265InfoStringUsesEncoderIdentity(t *testing.T) {
+	var info hevcHDRInfo
+	parseX265InfoString([]byte("CustomTool - options: first=1"), &info)
+	parseX265InfoString([]byte("OtherTool - options: next=1"), &info)
+	if info.x265Library != "OtherTool" || info.x265Settings != "next=1" {
+		t.Fatalf("later generic encoder = %q, %q", info.x265Library, info.x265Settings)
+	}
+	parseX265InfoString([]byte("CustomTool private build - options: wpp"), &info)
+	if got := hevcEncoderLibrary(info); got != (encoderLibrary{raw: "CustomTool", name: "CustomTool"}) || info.x265Settings != "wpp" {
+		t.Fatalf("generic HEVC identity = %+v, settings = %q", got, info.x265Settings)
+	}
+	parseX265InfoString([]byte(x265RealInfo), &info)
+	if got := hevcEncoderLibrary(info); got.name != "x265" || got.version == "" || info.x265Settings != x265WantSettings {
+		t.Fatalf("known x265 identity = %+v, settings = %q", got, info.x265Settings)
+	}
+	var similar hevcHDRInfo
+	parseX265InfoString([]byte("x265pro - Export Edition"), &similar)
+	if got := hevcEncoderLibrary(similar); got != (encoderLibrary{raw: "x265pro - Export Edition", name: "x265pro - Export Edition"}) {
+		t.Fatalf("prefix-matching HEVC identity = %+v", got)
+	}
+}
+
 func TestParseHEVCUserDataUnregistered(t *testing.T) {
 	uuid := []byte{0x2C, 0xA2, 0xDE, 0x09, 0xB5, 0x17, 0x47, 0xDB, 0xBB, 0x55, 0xA4, 0xFE, 0x7F, 0xC2, 0xFC, 0x4E}
 	payload := append(append([]byte{}, uuid...), []byte(x265RealInfo)...)
@@ -76,6 +98,17 @@ func TestParseHEVCUserDataUnregisteredATEME(t *testing.T) {
 	parseHEVCUserDataUnregistered(wrongUUID, &ignored)
 	if ignored.encoderLibrary != "" {
 		t.Fatalf("ATEME text with unrelated UUID was accepted: %+v", ignored)
+	}
+	for _, tc := range []struct{ raw, name, version string }{
+		{"ATEME Titan File 3.9.6 (4.9.6.2)        ", "ATEME Titan File", "3.9.6 (4.9.6.2)        "},
+		{"ATEME Unknown", "", ""},
+		{"ATEME X2 3", "", ""},
+		{"Other vendor", "", ""},
+	} {
+		parseHEVCUserDataUnregistered(append(append([]byte(nil), uuid[:16]...), tc.raw...), &info)
+		if info.encoderLibrary != tc.raw || info.encoderName != tc.name || info.encoderVersion != tc.version {
+			t.Errorf("ATEME %q = %q, %q, %q", tc.raw, info.encoderLibrary, info.encoderName, info.encoderVersion)
+		}
 	}
 }
 

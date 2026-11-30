@@ -46,6 +46,6 @@ Channel(s)                               : 1 channel
 Sampling rate                            : 48.0 kHz
 Frame rate                               : 41.667 FPS (1152 SPF)
 Stream size                              : 63.0 KiB (6%)
+Writing library                          : LAME3.100
 
 ReportBy                                 : go-mediainfo - dev
-

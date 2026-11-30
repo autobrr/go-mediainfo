@@ -27,6 +27,7 @@ func ParseMPEGVideo(file io.ReadSeeker, size int64) (ContainerInfo, []Stream, bo
 
 	builder := newCanonicalStreamBuilder(StreamVideo)
 	builder.Fill("Format", "MPEG Video", "Format", "MPEG Video")
+	info.encoderLibrary().fill(builder)
 	if info.Version != "" {
 		builder.Fill("Format_Version", extractVersionNumber(info.Version), "Format version", info.Version)
 	}
@@ -202,6 +203,10 @@ func parseMPEGVideoStream(file io.Reader, parser *mpeg2VideoParser) (int, bool) 
 			}
 			return 0, false
 		}
+	}
+	if parser.rescanFromZero && len(parser.carry) >= 4 && parser.carry[3] == 0xB2 {
+		parser.consumeEncoderUserData(parser.carry[4:])
+		parser.rescanFromZero = false
 	}
 	return frames, true
 }

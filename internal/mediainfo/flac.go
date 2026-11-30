@@ -551,7 +551,7 @@ func parseFLACVorbisComment(buf []byte) (string, []flacTagKV) {
 // members of a LANGUAGE list before normalizing its individual members.
 func parseVorbisCommentPairs(buf []byte) (string, []flacTagKV) {
 	out := []flacTagKV{}
-	if len(buf) < 8 {
+	if len(buf) < 4 {
 		return "", out
 	}
 	rd := buf
@@ -592,14 +592,8 @@ func parseVorbisCommentPairs(buf []byte) (string, []flacTagKV) {
 // fillFLACEncodedLibrary records the Vorbis vendor of a FLAC stream and its
 // libFLAC name, version, and date parts.
 func fillFLACEncodedLibrary(builder *canonicalStreamBuilder, encoder string) {
-	if encoder == "" {
-		return
-	}
-	builder.Fill("Encoded_Library", encoder, "Writing library", encoder)
 	name, version, date := splitFLACEncodedLibrary(encoder)
-	builder.Structured("Encoded_Library_Name", name)
-	builder.Structured("Encoded_Library_Version", version)
-	builder.Structured("Encoded_Library_Date", date)
+	encoderLibrary{raw: encoder, name: name, version: version, date: date}.fill(builder)
 }
 
 func splitFLACEncodedLibrary(value string) (name, version, date string) {
@@ -614,7 +608,7 @@ func splitFLACEncodedLibrary(value string) (name, version, date string) {
 			continue
 		}
 		name = "libFLAC"
-		if i+1 < len(parts) {
+		if i+1 < len(parts) && !(len(parts[i+1]) == 8 && isAllDigits(parts[i+1])) {
 			version = parts[i+1]
 		}
 		for j := i + 1; j < len(parts); j++ {
