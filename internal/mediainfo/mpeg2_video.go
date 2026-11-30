@@ -310,7 +310,11 @@ func mpegVideoEncoderUserData(data []byte) string {
 	for len(value) > 5 && string(value[3:6]) == "MPE" {
 		value = value[1:]
 	}
-	return strings.TrimLeft(string(value), "0")
+	library := strings.TrimLeft(string(value), "0")
+	if strings.HasPrefix(library, "Apple MPEG-2 Encoder ") {
+		return strings.TrimSuffix(library, "\n")
+	}
+	return library
 }
 
 // mpegVideoMinWritingLibraryBytes is the shortest user-data value that names an encoder.

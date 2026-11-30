@@ -156,6 +156,7 @@ func TestParseMPEGVideoWritingLibrary(t *testing.T) {
 }
 
 func TestParseMPEGVideoWritingLibraryUsesFirstRecognizedRun(t *testing.T) {
+	const apple = "Apple MPEG-2 Encoder v259.2-20031027 [7500000 211 R8000000 w3 e2s E2 s0x10002 V0x7fffffff]"
 	tests := []struct {
 		name        string
 		data        string
@@ -181,6 +182,12 @@ func TestParseMPEGVideoWritingLibraryUsesFirstRecognizedRun(t *testing.T) {
 			data:        "unrelated encoder\x00another longer unrelated printable run",
 			wantLibrary: "unrelated encoder",
 			wantName:    "unrelated encoder",
+		},
+		{
+			name:        "Apple record ending in line feed and padding",
+			data:        "@(#)" + apple + "\n\xff\xff",
+			wantLibrary: apple,
+			wantName:    apple,
 		},
 		{name: "short run before longer one", data: "short\x00another encoder"},
 		{name: "caption payload", data: "GA94caption masquerading as a library"},
