@@ -111,6 +111,8 @@ The 12-configuration Plan 01 comparison used TEXT, JSON, XML, OLDXML, HTML and C
 
 Account for every inventory entry. An absent original remains a reported gap and does not fail the final gate; a present file that cannot be opened blocks it until access is fixed. An available but unexecuted file also blocks acceptance. Preserve source metadata, original inventories, frozen official outputs and unsuccessful receipts; write new candidate results separately. Generated fixtures supplement witnesses, never substitute for unavailable originals.
 
+C592636 remains an unavailable original in the October inventory. `TestMatroskaPreservesLongX264Settings` supplements its saved evidence.
+
 Write issue-specific regressions first, preserve meaningful public reconstruction/mutation/round-trip checks, bound malformed input and fuzz newly exposed parsers. Distinguish original corpus witnesses, playable derivatives, synthetic fixtures and source-only inspection. Missing required evidence or inaccessible witnesses must be reported as unvalidated; do not substitute guessed values. Preserve #248/#249 selection, gap, identity/language, caption-discovery and invalid-RLE protections.
 
 Public evidence consists of sanitized sample IDs, necessary numeric results, tested identities, checks and limitations linked from the owning issue/PR. Media, filenames, paths, release names, private metadata and the sample map remain private. A plan or issue inventory is not a fresh media reproduction. Subset success is not a full-corpus or complete-native-parity claim. The historical October count is 3,173, #261 records 403 music files, and the Matroska AV1 inventory has three originals. Verify each current manifest and report actual execution counts.
