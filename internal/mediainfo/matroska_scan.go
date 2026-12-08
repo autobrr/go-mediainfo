@@ -2345,6 +2345,9 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 			replaceCanonicalSeedFill(stream, "Encoded_Library_Name", probe.hdrInfo.encoderName, "", "")
 			replaceCanonicalSeedFill(stream, "Encoded_Library_Version", probe.hdrInfo.encoderVersion, "", "")
 		}
+		if probe.codec == "HEVC" && stream.mkvHasDolbyVision && probe.hdrInfo.dolbyVisionRPU.count > 0 {
+			setMatroskaJSONExtras(stream, probe.hdrInfo.dolbyVisionRPU.jsonExtras())
+		}
 		if probe.codec == "HEVC" && probe.hdrInfo.timeCode != "" {
 			replaceCanonicalSeedFill(stream, "TimeCode_FirstFrame", probe.hdrInfo.timeCode, "Time code of first frame", probe.hdrInfo.timeCode)
 		}

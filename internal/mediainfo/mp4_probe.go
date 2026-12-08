@@ -203,7 +203,14 @@ func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track M
 		builder.Structured("HDR_Format_Settings", dolbyVisionLayers(cfg)+" / ")
 		builder.Structured("HDR_Format_Compression", "None / ")
 		builder.Structured("HDR_Format_Compatibility", strings.Join(compactStrings(compatibility), " / "))
-		node := structuredObjectFromKVs([]jsonKV{{Key: "CodecConfigurationBox", Val: "hvcC+dvvC"}})
+		extras := []jsonKV{{Key: "CodecConfigurationBox", Val: "hvcC+dvvC"}}
+		rpuExtras := hdr.dolbyVisionRPU.jsonExtras()
+		for _, key := range []string{"DolbyVision_EnhancementLayer", "DolbyVision_CMVersion"} {
+			if value := rpuExtras[key]; value != "" {
+				extras = append(extras, jsonKV{Key: key, Val: value})
+			}
+		}
+		node := structuredObjectFromKVs(extras)
 		builder.OverrideStructuredNode("extra", node)
 	} else if hdr.hasMastering {
 		builder.Fill("HDR_Format", "SMPTE ST 2086", "HDR format", "SMPTE ST 2086, HDR10 compatible")

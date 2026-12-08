@@ -28,6 +28,8 @@ type hevcHDRInfo struct {
 	encoderName    string
 	encoderVersion string
 	timeCode       string
+	// dolbyVisionRPU counts the Dolby Vision RPUs (NAL unit type 62) seen.
+	dolbyVisionRPU dolbyVisionRPUInfo
 }
 
 func (info *hevcHDRInfo) complete() bool {
@@ -142,6 +144,12 @@ func parseHEVCNAL(nal []byte, info *hevcHDRInfo) {
 		return
 	}
 	nalType := (nal[0] >> 1) & 0x3F
+	if nalType == 62 {
+		if rpu, ok := parseDolbyVisionRPUNAL(nal); ok {
+			info.dolbyVisionRPU.add(rpu)
+		}
+		return
+	}
 	if nalType != 39 && nalType != 40 {
 		return
 	}
