@@ -213,6 +213,8 @@ type av1SequenceInfo struct {
 type matroskaVideoProbe struct {
 	codec         string
 	nalLengthSize int
+	// dolbyVision is set for a track with a Dolby Vision configuration.
+	dolbyVision   bool
 	hdrInfo       hevcHDRInfo
 	mpeg2         mpeg2VideoParser
 	mpeg4Visual   mpeg4VisualInfo
@@ -1107,7 +1109,8 @@ func readMatroskaBlockHeader(er *ebmlReader, size int64, audioProbes map[uint64]
 // videoProbeNeedsSample reports whether another Matroska video block can still
 // contribute bitstream-derived metadata. HEVC keeps looking for its SPS and
 // optional x265 SEI after required HDR metadata is complete, but only until the
-// packet cap is exhausted.
+// packet cap is exhausted. A Dolby Vision track is read to the cap for its
+// RPUs: the report counts them, so every track is counted over the same blocks.
 func videoProbeNeedsSample(probe *matroskaVideoProbe) bool {
 	if probe == nil {
 		return false
@@ -1122,7 +1125,7 @@ func videoProbeNeedsSample(probe *matroskaVideoProbe) bool {
 	}
 	switch probe.codec {
 	case "HEVC":
-		return !probe.hdrInfo.scanDone() || !probe.hdrInfo.x265Seen || probe.hevcSPS.Width == 0 || probe.hevcSPS.Height == 0
+		return probe.dolbyVision || hevcProbeNeedsMetadata(probe)
 	case "AVC":
 		return true
 	case "MPEG Video":
@@ -2345,8 +2348,10 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 			replaceCanonicalSeedFill(stream, "Encoded_Library_Name", probe.hdrInfo.encoderName, "", "")
 			replaceCanonicalSeedFill(stream, "Encoded_Library_Version", probe.hdrInfo.encoderVersion, "", "")
 		}
-		if probe.codec == "HEVC" && stream.mkvHasDolbyVision && probe.hdrInfo.dolbyVisionRPU.count > 0 {
-			setMatroskaJSONExtras(stream, probe.hdrInfo.dolbyVisionRPU.jsonExtras())
+		if probe.codec == "HEVC" && stream.mkvHasDolbyVision {
+			if member, ok := probe.hdrInfo.dolbyVisionRPU.extraMember(); ok {
+				appendCanonicalSeedObjectMembers(stream, "extra", []structuredMember{member})
+			}
 		}
 		if probe.codec == "HEVC" && probe.hdrInfo.timeCode != "" {
 			replaceCanonicalSeedFill(stream, "TimeCode_FirstFrame", probe.hdrInfo.timeCode, "Time code of first frame", probe.hdrInfo.timeCode)
@@ -3273,6 +3278,12 @@ func dtsLBRChannels(config int, hasLFE bool) (int, string, string) {
 	return count, layout, position
 }
 
+// hevcProbeNeedsMetadata reports whether the SEI messages or the SPS of
+// another block can still add to an HEVC probe.
+func hevcProbeNeedsMetadata(probe *matroskaVideoProbe) bool {
+	return !probe.hdrInfo.scanDone() || !probe.hdrInfo.x265Seen || probe.hevcSPS.Width == 0 || probe.hevcSPS.Height == 0
+}
+
 // probeMatroskaVideo merges metadata from one Matroska video frame into the
 // configured track probe while its bounded scan remains active.
 func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, payload []byte) {
@@ -3284,6 +3295,10 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 		return
 	}
 	if probe.codec == "HEVC" {
+		if !hevcProbeNeedsMetadata(probe) {
+			parseHEVCSampleDolbyVisionRPU(payload, probe.nalLengthSize, &probe.hdrInfo)
+			return
+		}
 		if sps, ok := parseHEVCSampleHDR(payload, probe.nalLengthSize, &probe.hdrInfo); ok {
 			probe.hevcSPS = sps
 		}

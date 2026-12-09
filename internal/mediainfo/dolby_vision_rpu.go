@@ -105,20 +105,29 @@ func (info *dolbyVisionRPUInfo) cmVersion() string {
 	}
 }
 
-// jsonExtras are the members the RPUs add to a video stream's "extra" JSON
-// object, named as in MediaInfoLib after v26.10.
-func (info *dolbyVisionRPUInfo) jsonExtras() map[string]string {
-	extras := map[string]string{}
-	if layer := info.enhancementLayer(); layer != "" {
-		if info.countMEL > 0 && info.countFEL > 0 {
-			layer = fmt.Sprintf("MEL (%d) / FEL (%d)", info.countMEL, info.countFEL)
+// extraMember is the "DolbyVision" member the RPUs add to a video stream's
+// "extra" object. MediaInfoLib after v26.10 fills a "DolbyVision" group of
+// fields, which its JSON and XML outputs nest under that name: JSON as an
+// array with one object. This is the part of the group the RPUs are read
+// for, in the order of DolbyVision_Streams_Fill. ok is false without a value.
+func (info *dolbyVisionRPUInfo) extraMember() (member structuredMember, ok bool) {
+	var fields []structuredMember
+	add := func(key, value string) {
+		if value != "" {
+			fields = append(fields, structuredMember{Key: key, Value: structuredNode{Kind: structuredString, Text: value}})
 		}
-		extras["DolbyVision_EnhancementLayer"] = layer
 	}
-	if version := info.cmVersion(); version != "" {
-		extras["DolbyVision_CMVersion"] = version
+	layer := info.enhancementLayer()
+	if info.countMEL > 0 && info.countFEL > 0 {
+		layer = fmt.Sprintf("MEL (%d) / FEL (%d)", info.countMEL, info.countFEL)
 	}
-	return extras
+	add("EnhancementLayer", layer)
+	add("CMVersion", info.cmVersion())
+	if len(fields) == 0 {
+		return structuredMember{}, false
+	}
+	group := structuredNode{Kind: structuredObject, Object: fields}
+	return structuredMember{Key: "DolbyVision", Value: structuredNode{Kind: structuredArray, Array: []structuredNode{group}}}, true
 }
 
 // parseDolbyVisionRPUNAL parses an HEVC NAL unit of type 62, header
@@ -332,7 +341,9 @@ func parseDolbyVisionRPU(data []byte) (dolbyVisionRPU, bool) {
 				if nlqMethod == 0 { // linear dead zone
 					for range 2 { // slope, threshold
 						if coefficientDataType == 0 {
-							if r.ue() != 0 || r.bits(coefLog2Denom) != 0 {
+							integer := r.ue()
+							fraction := r.bits(coefLog2Denom)
+							if integer != 0 || fraction != 0 {
 								minimal = false
 							}
 						} else if r.bits(32) != 0 {
@@ -423,25 +434,32 @@ const dolbyVisionExtBlockMaxCount = 16
 // parseDolbyVisionExtBlocks walks one list of extension metadata blocks, the
 // CM v2.9 list or the CM v4.0 list after it. Blocks are skipped by their
 // length, apart from the levels the report reads.
+//
+// The count is followed by padding to the next byte in an empty list too, as
+// dovi_tool and FFmpeg read and write it. MediaInfoLib pads only a list with
+// blocks, and then takes the padding of an empty CM v2.9 list for the count
+// of the CM v4.0 list.
 func parseDolbyVisionExtBlocks(r *rpuBitReader, cmV40 bool, rpu *dolbyVisionRPU) bool {
 	count := r.ue()
 	if r.failed || count > dolbyVisionExtBlockMaxCount {
 		return false
 	}
+	r.align()
 	if count == 0 {
-		return true
+		return !r.failed
 	}
 	if cmV40 {
 		rpu.cmV40 = true
 	}
-	r.align()
 	for range count {
-		length := int(r.ue())
+		length := r.ue()
 		level := r.bits(8)
-		if r.failed || length > r.remaining()/8 {
+		// compared unsigned: a length above the int range of a 32-bit
+		// platform would be negative as an int
+		if r.failed || uint64(length) > uint64(r.remaining()/8) {
 			return false
 		}
-		end := r.pos + length*8
+		end := r.pos + int(length)*8
 		if cmV40 {
 			switch {
 			case level == 254 && length >= 2:
