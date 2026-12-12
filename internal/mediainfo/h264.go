@@ -358,12 +358,23 @@ func parseH264SPS(nal []byte) h264SPSInfo {
 	case 0:
 		log2MaxPicOrderCntMinus4 = br.readUE()
 	case 1:
-		_ = br.readBitsValue(1)
-		_ = br.readSE()
-		_ = br.readSE()
-		numRef := br.readUE()
+		if br.readBitsValue(1) == ^uint64(0) {
+			return h264SPSInfo{}
+		}
+		if _, ok := br.readSEWithOk(); !ok {
+			return h264SPSInfo{}
+		}
+		if _, ok := br.readSEWithOk(); !ok {
+			return h264SPSInfo{}
+		}
+		numRef, ok := br.readUEWithOk()
+		if !ok || numRef < 0 || numRef > 255 {
+			return h264SPSInfo{}
+		}
 		for range numRef {
-			_ = br.readSE()
+			if _, ok := br.readSEWithOk(); !ok {
+				return h264SPSInfo{}
+			}
 		}
 	}
 

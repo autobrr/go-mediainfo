@@ -54,6 +54,11 @@ func TestParseAVIIndex(t *testing.T) {
 	if streams[0].packetCount != 1 || streams[1].packetCount != 1 {
 		t.Fatalf("unexpected packet counts: video=%d audio=%d", streams[0].packetCount, streams[1].packetCount)
 	}
+
+	video := &aviStream{index: 1, kind: StreamVideo}
+	if ok, _ := parseAVIIndex(entry("01dc", 1200), []*aviStream{nil, video}); !ok || video.bytes != 1200 || video.length != 1 {
+		t.Fatalf("video after unsupported stream: ok=%v bytes=%d frames=%d", ok, video.bytes, video.length)
+	}
 }
 
 func TestParseAVIIndexNoEntries(t *testing.T) {

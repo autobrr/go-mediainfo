@@ -1313,7 +1313,8 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 			containerDARStr = formatRatio3(float64((float32(geo.width) / float32(geo.height)) * snapped))
 			hasContainerAR = containerPARStr != "" && containerDARStr != ""
 		}
-	} else if in.tkhd.HasMatrix && in.tkhd.HasTrackDimensions && in.tkhd.TrackWidth > 0 && in.tkhd.TrackHeight > 0 {
+	}
+	if !hasContainerAR && in.tkhd.HasMatrix && in.tkhd.HasTrackDimensions && in.tkhd.TrackWidth > 0 && in.tkhd.TrackHeight > 0 {
 		denom := float32(in.tkhd.TrackHeight) * float32(in.tkhd.MatrixD)
 		if denom != 0 {
 			tkhdDAR := (float32(in.tkhd.TrackWidth) * float32(in.tkhd.MatrixA)) / denom

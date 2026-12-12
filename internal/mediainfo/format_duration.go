@@ -68,7 +68,10 @@ func formatBitrateKbps(kbps int64) string {
 // formatThousands groups a non-negative value into digit triples. Both callers
 // guard against negative input.
 func formatThousands(value int64) string {
-	text := strconv.FormatInt(value, 10)
+	return formatThousandsText(strconv.FormatInt(value, 10))
+}
+
+func formatThousandsText(text string) string {
 	for index := len(text) - 3; index > 0; index -= 3 {
 		text = text[:index] + " " + text[index:]
 	}

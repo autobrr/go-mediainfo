@@ -615,7 +615,8 @@ func FuzzMP4VisualGeometry(f *testing.F) {
 
 func FuzzMatroskaVideoGeometry(f *testing.F) {
 	f.Add([]byte{})
-	f.Add(buildMatroskaVideoSettings(720, 480))
+	videoChildren := append(buildMatroskaElement(mkvIDPixelWidth, encodeMatroskaUint(720)), buildMatroskaElement(mkvIDPixelHeight, encodeMatroskaUint(480))...)
+	f.Add(videoChildren)
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		data = fuzzLimit(data)
 		video := parseMatroskaVideo(data)

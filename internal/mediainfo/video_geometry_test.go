@@ -349,14 +349,20 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 		st   oggLogicalStream
 	}{
 		{"nominal_only_no_bitrate", oggLogicalStream{serial: 1, format: "Theora", width: 400, height: 300, frameRateNum: 30, frameRateDen: 1, nominalBitRate: 512000}},
+		{"nominal_only_rounded_rate", oggLogicalStream{serial: 4, format: "Theora", width: 400, height: 300, frameRateNum: 25025, frameRateDen: 1000, nominalBitRate: 512000}},
 		{"missing_dimensions", oggLogicalStream{serial: 2, format: "Theora", frameRateNum: 30, frameRateDen: 1, derivedBitRate: 473683}},
 		{"missing_frame_rate", oggLogicalStream{serial: 3, format: "Theora", width: 400, height: 300, derivedBitRate: 473683}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := canonicalOggVideoStream(&tc.st, 0, 0)
 			r := Report{General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}}}, Streams: []Stream{s}}
+			normalizeVideoFrameRates(&r.General, r.Streams)
 			attachCanonicalStore(&r)
-			if strings.Contains(RenderText([]Report{r}), "Bits/(Pixel*Frame)") {
+			friendly := RenderText([]Report{r})
+			if tc.name == "nominal_only_rounded_rate" && !strings.Contains(friendly, padRight("Frame rate", textLabelWidth)+": 25.000 FPS\n") {
+				t.Fatalf("expected normalized 25.000 FPS for %s:\n%s", tc.name, friendly)
+			}
+			if strings.Contains(friendly, "Bits/(Pixel*Frame)") {
 				t.Fatalf("friendly text invented density for %s", tc.name)
 			}
 			if strings.Contains(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}), "Bits-(Pixel*Frame)") {
@@ -879,6 +885,9 @@ func TestMatroskaGeometryThroughPublication(t *testing.T) {
 		}, nil},
 		{"half_step_codec_1_9875", avc, buildAVCCRecordForTest(avcSPS(1600, 800, 5, 0)), buildMatroskaVideoSettings(1590, 800), nil, map[string]string{
 			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.988", "DisplayAspectRatio_Original": "",
+		}, nil},
+		{"default_display_differs_from_cropped_codec_raster", avc, buildAVCCRecordForTest(avcSPS(4096, 2160, 1, 0)), buildMatroskaVideoSettings(4096, 2160), nil, map[string]string{
+			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.896", "DisplayAspectRatio_Original": "1.895",
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1668,4 +1677,220 @@ func TestMatroskaAV1SampledRequiresFrameEvidenceIssue88(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPR286CodeRabbitRegressions(t *testing.T) {
+	t.Run("avi_mpeg4_handler_only_and_per_track_sampled_dimensions", func(t *testing.T) {
+		buildVOL := func(width, height uint32) []byte {
+			vol := make([]byte, 12)
+			pos := 0
+			writeBits(vol, &pos, 0, 1) // random_accessible_vol
+			writeBits(vol, &pos, 1, 8) // video_object_type_indication
+			writeBits(vol, &pos, 0, 1) // is_object_layer_identifier
+			writeBits(vol, &pos, 1, 4) // aspect_ratio_info = 1:1
+			writeBits(vol, &pos, 0, 1) // vol_control_parameters
+			writeBits(vol, &pos, 0, 2) // shape = rectangular
+			writeBits(vol, &pos, 1, 1) // marker
+			writeBits(vol, &pos, 1000, 16)
+			writeBits(vol, &pos, 1, 1) // marker
+			writeBits(vol, &pos, 0, 1) // fixed_vop_rate
+			writeBits(vol, &pos, 1, 1) // marker
+			writeBits(vol, &pos, width, 13)
+			writeBits(vol, &pos, 1, 1) // marker
+			writeBits(vol, &pos, height, 13)
+			writeBits(vol, &pos, 1, 1) // marker
+			return append([]byte{0x00, 0x00, 0x01, 0x20}, vol...)
+		}
+		chunk := func(id string, body []byte) []byte {
+			var b bytes.Buffer
+			b.WriteString(id)
+			_ = binary.Write(&b, binary.LittleEndian, uint32(len(body)))
+			b.Write(body)
+			if len(body)%2 == 1 {
+				b.WriteByte(0)
+			}
+			return b.Bytes()
+		}
+		list := func(typ string, body []byte) []byte {
+			return chunk("LIST", append([]byte(typ), body...))
+		}
+		type aviTrackSpec struct {
+			handler, compression string
+			w, h                 uint32
+			payload              []byte
+		}
+		buildAVI := func(tracks []aviTrackSpec) []byte {
+			avih := make([]byte, 56)
+			binary.LittleEndian.PutUint32(avih[0:4], 40000)
+			binary.LittleEndian.PutUint32(avih[16:20], 1)
+			binary.LittleEndian.PutUint32(avih[24:28], uint32(len(tracks)))
+			binary.LittleEndian.PutUint32(avih[32:36], tracks[0].w)
+			binary.LittleEndian.PutUint32(avih[36:40], tracks[0].h)
+			hdrl := chunk("avih", avih)
+			movi := make([]byte, 0, len(tracks)*32)
+			for i, tr := range tracks {
+				strh := make([]byte, 56)
+				if tr.handler == "mids" {
+					copy(strh, "mids")
+					hdrl = append(hdrl, list("strl", chunk("strh", strh))...)
+					continue
+				}
+				copy(strh[0:4], "vids")
+				copy(strh[4:8], tr.handler)
+				binary.LittleEndian.PutUint32(strh[20:24], 1)
+				binary.LittleEndian.PutUint32(strh[24:28], 25)
+				binary.LittleEndian.PutUint32(strh[32:36], 1)
+				strf := make([]byte, 40)
+				binary.LittleEndian.PutUint32(strf[0:4], 40)
+				binary.LittleEndian.PutUint32(strf[4:8], tr.w)
+				binary.LittleEndian.PutUint32(strf[8:12], tr.h)
+				binary.LittleEndian.PutUint16(strf[14:16], 24)
+				copy(strf[16:20], tr.compression)
+				hdrl = append(hdrl, list("strl", append(chunk("strh", strh), chunk("strf", strf)...))...)
+				id := []byte{'0', byte('0' + i), 'd', 'c'}
+				movi = append(movi, chunk(string(id), tr.payload)...)
+			}
+			body := append([]byte("AVI "), list("hdrl", hdrl)...)
+			body = append(body, list("movi", movi)...)
+			return chunk("RIFF", body)
+		}
+
+		// Handler-only XVID/MP4V/DIVX tracks must run the MPEG-4 Visual probe.
+		for _, handler := range []string{"XVID", "MP4V", "DIVX"} {
+			data := buildAVI([]aviTrackSpec{{handler: handler, compression: "DIB ", w: 640, h: 360, payload: buildVOL(640, 360)}})
+			_, streams, _, ok := ParseAVI(bytes.NewReader(data), int64(len(data)))
+			if !ok || len(streams) != 1 {
+				t.Fatalf("handler %s failed to parse AVI", handler)
+			}
+			if streams[0].JSON["Sampled_Width"] != "640" || streams[0].JSON["Sampled_Height"] != "360" {
+				t.Errorf("handler %s Sampled = %qx%q, want 640x360", handler, streams[0].JSON["Sampled_Width"], streams[0].JSON["Sampled_Height"])
+			}
+		}
+
+		// Multi-track AVI must not leak sampled dimensions across tracks.
+		twoTrack := buildAVI([]aviTrackSpec{
+			{handler: "mids"},
+			{handler: "XVID", compression: "DIB ", w: 640, h: 360, payload: buildVOL(640, 360)},
+			{handler: "XVID", compression: "DIB ", w: 320, h: 240, payload: buildVOL(320, 240)},
+			{handler: "XVID", compression: "XVID", w: 160, h: 120, payload: []byte{0xAA, 0xBB, 0xCC, 0xDD}},
+		})
+		_, streams, _, ok := ParseAVI(bytes.NewReader(twoTrack), int64(len(twoTrack)))
+		if !ok || len(streams) != 3 {
+			t.Fatalf("multi-track AVI parsed %d streams, ok=%v", len(streams), ok)
+		}
+		if streams[0].JSON["Sampled_Width"] != "640" || streams[0].JSON["Sampled_Height"] != "360" {
+			t.Errorf("track 0 Sampled = %qx%q, want 640x360", streams[0].JSON["Sampled_Width"], streams[0].JSON["Sampled_Height"])
+		}
+		if streams[1].JSON["Sampled_Width"] != "320" || streams[1].JSON["Sampled_Height"] != "240" {
+			t.Errorf("track 1 Sampled = %qx%q, want 320x240", streams[1].JSON["Sampled_Width"], streams[1].JSON["Sampled_Height"])
+		}
+		if streams[2].JSON["Sampled_Width"] != "" || streams[2].JSON["Sampled_Height"] != "" {
+			t.Errorf("track 2 without VOL leaked Sampled = %qx%q", streams[2].JSON["Sampled_Width"], streams[2].JSON["Sampled_Height"])
+		}
+	})
+
+	t.Run("h264_sps_poc_type_1_bounds_num_ref_cycle", func(t *testing.T) {
+		w := &hevcBitBuf{}
+		w.put(66, 8) // Baseline
+		w.put(0, 8)
+		w.put(30, 8)
+		w.ue(0) // seq_parameter_set_id
+		w.ue(0) // log2_max_frame_num_minus4
+		w.ue(1) // pic_order_cnt_type = 1
+		w.put(0, 1)
+		w.ue(0) // offset_for_non_ref_pic (se(0) == ue(0))
+		w.ue(0) // offset_for_top_to_bottom_field (se(0) == ue(0))
+		// num_ref_frames_in_pic_order_cnt_cycle = (1<<31)-1 + (1<<31)-1 = 0xFFFFFFFE (> 255)
+		w.put(0, 31)
+		w.put(1, 1)
+		w.put(0x7FFFFFFF, 31)
+		sps := append([]byte{0x67}, emulationEncode(w.bytes())...)
+		if got := parseH264SPS(sps); got.Width != 0 || got.Height != 0 || got.ProfileID != 0 {
+			t.Fatalf("expected invalid pocType=1 SPS to be rejected, got %+v", got)
+		}
+	})
+
+	t.Run("legacy_edit_width_preserves_unchanged_sampled_dimensions", func(t *testing.T) {
+		sps := buildH264SPSForGeometryTest(864, 480, true, 0, 5, 0, 0, 1, 0, 0)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 864 << 16, tkhdH: 470 << 16,
+			sampleType: "avc1", stsdW: 864, stsdH: 470, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := report
+		edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+		edited.Streams[0].Fields = setFieldValue(edited.Streams[0].Fields, "Width", "1 280 pixels")
+		edited.Streams[0].Fields = setFieldValue(edited.Streams[0].Fields, "Height", "720 pixels")
+		jsonOut := RenderJSON([]Report{edited})
+		if !strings.Contains(jsonOut, `"Sampled_Width":"854"`) || !strings.Contains(jsonOut, `"Sampled_Height":"480"`) {
+			t.Fatalf("display row edit dropped Sampled dimensions:\n%s", jsonOut)
+		}
+		// Explicit delete and replace must still take effect.
+		deleted := report
+		deleted.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+		delete(deleted.Streams[0].JSON, "Sampled_Width")
+		deleted.Streams[0].JSON["Sampled_Height"] = "400"
+		jsonDel := RenderJSON([]Report{deleted})
+		if strings.Contains(jsonDel, `"Sampled_Width"`) || !strings.Contains(jsonDel, `"Sampled_Height":"400"`) {
+			t.Fatalf("explicit Sampled delete/replace failed:\n%s", jsonDel)
+		}
+	})
+
+	t.Run("mp4_extreme_pasp_falls_back_to_tkhd", func(t *testing.T) {
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16,
+			sampleType: "vp09", stsdW: 720, stsdH: 480, paspBoxes: [][2]uint32{{1, 4096}},
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0].JSON
+		if v["PixelAspectRatio"] != "0.889" || v["DisplayAspectRatio"] != "1.333" {
+			t.Fatalf("extreme pasp fallback got PAR=%q DAR=%q, want 0.889 / 1.333", v["PixelAspectRatio"], v["DisplayAspectRatio"])
+		}
+	})
+
+	t.Run("mp4_unrecognized_video_sample_entry_keeps_tkhd_rotation", func(t *testing.T) {
+		rot90 := [9]int32{0, 1 << 16, 0, -1 << 16, 0, 0, 0, 0, 1 << 30}
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: rot90, tkhdW: 720 << 16, tkhdH: 480 << 16,
+			sampleType: "jpeg", stsdW: 720, stsdH: 480,
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Streams) != 1 {
+			t.Fatalf("expected 1 video stream, got %d", len(report.Streams))
+		}
+		jsonOut := RenderJSON([]Report{report})
+		if !strings.Contains(jsonOut, `"Rotation":"90.000"`) {
+			t.Fatalf("unrecognized video entry missing JSON Rotation:\n%s", jsonOut)
+		}
+		if strings.Contains(jsonOut, `"Width"`) || strings.Contains(jsonOut, `"Height"`) {
+			t.Fatalf("unrecognized video entry invented dimensions:\n%s", jsonOut)
+		}
+		if !strings.Contains(RenderText([]Report{report}), padRight("Rotation", textLabelWidth)+": 90°\n") {
+			t.Fatalf("unrecognized video entry missing friendly Rotation:\n%s", RenderText([]Report{report}))
+		}
+	})
+
+	t.Run("report_presentation_uint64_original_pixels_and_dar_fallback", func(t *testing.T) {
+		if got := friendlyReportValue(StreamVideo, "Width_Original", "", map[string]string{"Width_Original": "18446744073709551615"}, 0, reportTables23); got != "18 446 744 073 709 551 615 pixels" {
+			t.Fatalf("uint64 max Width_Original = %q", got)
+		}
+		if got := friendlyReportValue(StreamVideo, "Width_Original", "", map[string]string{"Width_Original": "854"}, 0, reportTables23); got != "854 pixels" {
+			t.Fatalf("normal Width_Original = %q", got)
+		}
+		if got := friendlyReportValue(StreamVideo, "DisplayAspectRatio", "16:9", map[string]string{"DisplayAspectRatio": "16:9"}, 0, reportTables23); got != "16:9" {
+			t.Fatalf("non-decimal DAR override hid valid display: %q", got)
+		}
+		if got := friendlyReportValue(StreamVideo, "DisplayAspectRatio", "16:9", map[string]string{"DisplayAspectRatio": "1.333"}, 0, reportTables23); got != "4:3" {
+			t.Fatalf("valid numeric DAR override did not take precedence: %q", got)
+		}
+	})
 }

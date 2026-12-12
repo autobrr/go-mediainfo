@@ -90,8 +90,8 @@ func friendlyReportValue(kind StreamKind, identity, display string, values map[s
 		}
 		return display
 	case "DisplayAspectRatio", "DisplayAspectRatio_Original":
-		if value != "" {
-			return formatDisplayAspectRatioString(value)
+		if formatted := formatDisplayAspectRatioString(value); formatted != "" {
+			return formatted
 		}
 		if formatted := formatDisplayAspectRatioString(display); formatted != "" {
 			return formatted

@@ -40,11 +40,11 @@ func parseMPEG4Visual(data []byte) mpeg4VisualInfo {
 				info.Profile = profile
 			}
 		}
+		end := len(data)
+		if i+1 < len(startCodes) {
+			end = startCodes[i+1].pos
+		}
 		if sc.code == 0xB2 {
-			end := len(data)
-			if i+1 < len(startCodes) {
-				end = startCodes[i+1].pos
-			}
 			if sc.pos+4 < end {
 				value := string(data[sc.pos+4 : end])
 				value = strings.Trim(value, "\x00\r\n\t ")
@@ -57,8 +57,8 @@ func parseMPEG4Visual(data []byte) mpeg4VisualInfo {
 			}
 		}
 		if sc.code >= 0x20 && sc.code <= 0x2F {
-			if !haveVOL && sc.pos+4 < len(data) {
-				vol := parseMPEG4VOL(data[sc.pos+4:])
+			if !haveVOL && sc.pos+4 < end {
+				vol := parseMPEG4VOL(data[sc.pos+4 : end])
 				haveVOL = true
 				volTimeRes = vol.TimeIncrementResolution
 				volInterlaced = vol.Interlaced

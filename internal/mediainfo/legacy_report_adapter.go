@@ -216,10 +216,10 @@ var parserPresentationFactRows = map[string]string{
 	"Encoded_Library_Date":        "Writing library",
 	"Width_Original":              "Original width",
 	"Height_Original":             "Original height",
-	"Sampled_Width":               "Width",
-	"Sampled_Height":              "Height",
-	"Stored_Width":                "Width",
-	"Stored_Height":               "Height",
+	"Sampled_Width":               "",
+	"Sampled_Height":              "",
+	"Stored_Width":                "",
+	"Stored_Height":               "",
 	"PixelAspectRatio":            "Display aspect ratio",
 	"PixelAspectRatio_Original":   "Original display aspect ratio",
 	"DisplayAspectRatio":          "Display aspect ratio",
@@ -295,7 +295,7 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			if keepTSMenuPositions && (key == "List_StreamKind" || key == "List_StreamPos") {
 				continue
 			}
-			if row, ok := parserPresentationFactRows[key]; ok && !derivedStale[key] && findField(stream.Fields, row) == findField(snapshot.Fields, row) {
+			if row, ok := parserPresentationFactRows[key]; ok && !derivedStale[key] && (row == "" || findField(stream.Fields, row) == findField(snapshot.Fields, row)) {
 				continue
 			}
 			delete(stream.JSON, key)

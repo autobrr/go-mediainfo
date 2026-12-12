@@ -433,42 +433,42 @@ func safeSubtractCrop(total, a, b uint64) (uint64, bool) {
 // matroskaContainerDisplayRatio computes the Matroska container display aspect
 // ratio using Matroska DisplayUnit/PixelCrop rules and MediaInfo's narrow
 // 4:3/16:9 snapping window (File_Mk.cpp).
-func matroskaContainerDisplayRatio(info matroskaVideoInfo) (float32, bool) {
+func matroskaContainerDisplayRatio(info matroskaVideoInfo) (float32, uint64, uint64, bool) {
 	var dispW, dispH uint64
 	switch info.displayUnit {
 	case 0: // pixels; absent axis defaults to PixelWidth/PixelHeight after PixelCrop
 		if info.hasDisplayWidth {
 			if info.displayWidth == 0 {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			dispW = info.displayWidth
 		} else {
 			w, ok := safeSubtractCrop(info.pixelWidth, info.cropLeft, info.cropRight)
 			if !ok {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			dispW = w
 		}
 		if info.hasDisplayHeight {
 			if info.displayHeight == 0 {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			dispH = info.displayHeight
 		} else {
 			h, ok := safeSubtractCrop(info.pixelHeight, info.cropTop, info.cropBottom)
 			if !ok {
-				return 0, false
+				return 0, 0, 0, false
 			}
 			dispH = h
 		}
 	case 1, 2, 3: // centimeters, inches, Display Aspect Ratio; no pixel default
 		if !info.hasDisplayWidth || !info.hasDisplayHeight || info.displayWidth == 0 || info.displayHeight == 0 {
-			return 0, false
+			return 0, 0, 0, false
 		}
 		dispW = info.displayWidth
 		dispH = info.displayHeight
 	default:
-		return 0, false
+		return 0, 0, 0, false
 	}
 	dar := float32(dispW) / float32(dispH)
 	if dar >= 1.777 && dar <= 1.778 {
@@ -476,7 +476,7 @@ func matroskaContainerDisplayRatio(info matroskaVideoInfo) (float32, bool) {
 	} else if dar >= 1.333 && dar <= 1.334 {
 		dar = 4.0 / 3.0
 	}
-	return dar, true
+	return dar, dispW, dispH, true
 }
 
 // resolveMatroskaVideoGeometry keeps container and codec geometry snapshots
@@ -515,7 +515,7 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 		hasCodec = codecPARStr != "" && codecDARStr != ""
 	}
 
-	containerDAR, hasContainer := matroskaContainerDisplayRatio(facts.video)
+	containerDAR, dispW, dispH, hasContainer := matroskaContainerDisplayRatio(facts.video)
 	var containerPARStr, containerDARStr string
 	if hasContainer {
 		containerDARStr = formatRatio3(float64(containerDAR))
@@ -525,7 +525,7 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 
 	// Without a declared display size both ratios describe the same raster, so
 	// float32 and float64 rounding must not turn it into a container conflict.
-	if hasCodec && containerPARStr == codecPARStr && !facts.video.hasDisplayWidth && !facts.video.hasDisplayHeight {
+	if hasCodec && containerPARStr == codecPARStr && !facts.video.hasDisplayWidth && !facts.video.hasDisplayHeight && dispW == sampledWidth && dispH == sampledHeight {
 		hasContainer = false
 	}
 

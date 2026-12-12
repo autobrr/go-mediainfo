@@ -11,7 +11,7 @@ func formatPixels(value uint64) string {
 	if value == 0 {
 		return ""
 	}
-	return formatThousands(int64(value)) + " pixels"
+	return formatThousandsText(strconv.FormatUint(value, 10)) + " pixels"
 }
 
 func formatChannels(value uint64) string {

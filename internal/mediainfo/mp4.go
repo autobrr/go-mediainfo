@@ -422,7 +422,7 @@ func parseTrak(buf []byte, movieTimescale uint32, budget *embeddedAssetBudget, g
 		mediaTrack.movieTimescale = movieTimescale
 		mediaTrack.visualGeometry.tkhd = tkhdInfo
 	}
-	if mediaTrack.Kind == StreamVideo && mediaTrack.hasVisualGeometry {
+	if mediaTrack.Kind == StreamVideo && (mediaTrack.hasVisualGeometry || mediaTrack.visualGeometry.tkhd.HasRotation) {
 		applyMP4VisualGeometryToTrack(&mediaTrack)
 	}
 	mediaTrack.chapterTrackRefs = append([]uint32(nil), chapterTrackRefs...)
