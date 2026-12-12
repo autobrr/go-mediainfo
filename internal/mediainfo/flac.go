@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const flacUnencodedMD5Label = "MD5 of the unencoded content"
@@ -614,7 +614,9 @@ func splitFLACEncodedLibrary(value string) (name, version, date string) {
 		for j := i + 1; j < len(parts); j++ {
 			p := parts[j]
 			if len(p) == 8 && isAllDigits(p) {
-				date = fmt.Sprintf("%s-%s-%s", p[0:4], p[4:6], p[6:8])
+				if parsed, err := time.Parse("20060102", p); err == nil {
+					date = parsed.Format(time.DateOnly)
+				}
 				break
 			}
 		}

@@ -1979,8 +1979,10 @@ func TestMatroskaMPEG4VisualCanonicalSeedTracksProbeFacts(t *testing.T) {
 	}
 }
 
-func TestMatroskaMPEG4VisualDivXBuildNormalization(t *testing.T) {
+func TestMatroskaMPEG4VisualBuildNormalization(t *testing.T) {
 	for _, test := range []struct{ library, display, name, version string }{
+		{"XviD0041", "XviD 1.1.0 (2005-11-22)", "XviD", "1.1.0"},
+		{"XviD0064", "XviD 64", "XviD", "64"},
 		{"DivX503b1025p", "DivX 5.1.1 Beta2 (2003-11)", "DivX", "5.1.1 Beta2"},
 		{"DivX503b9999p", "DivX503b9999p", "", ""},
 	} {

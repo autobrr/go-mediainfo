@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFLACExtraCommentsPreserveEncounterOrder(t *testing.T) {
@@ -697,22 +698,53 @@ func TestOggFLACSplitsLibFLACVendor(t *testing.T) {
 	}
 }
 
-func TestFLACDateOnlyVendorRetainsVersion(t *testing.T) {
-	const vendor = "reference libFLAC 20070917"
-	builder := newCanonicalStreamBuilder(StreamAudio)
-	builder.Fill("Format", "FLAC", "Format", "FLAC")
-	fillFLACEncodedLibrary(builder, vendor)
-	report := Report{
-		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "FLAC"}}},
-		Streams: []Stream{builder.Snapshot(canonicalStreamPolicy{})},
+func TestFLACVendorDates(t *testing.T) {
+	for _, tc := range []struct{ suffix, version, date, display string }{
+		{"20070917", "20070917", "2007-09-17", "libFLAC 20070917 (2007-09-17)"},
+		{"20230230", "20230230", "", "libFLAC 20230230"},
+		{"1.4.3 20230229", "1.4.3", "", "libFLAC 1.4.3"},
+		{"1.4.3 20240229", "1.4.3", "2024-02-29", "libFLAC 1.4.3 (2024-02-29)"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			vendor := "reference libFLAC " + tc.suffix
+			path := filepath.Join(t.TempDir(), "vendor.flac")
+			if err := os.WriteFile(path, buildMatroskaFLACPrivateForTest(vendor), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reports := []Report{report}
+			audio := renderedJSONTrack(t, reports, StreamAudio)
+			assertEncoderLibraryComponents(t, audio, vendor, "libFLAC", tc.version)
+			if got, present := audio["Encoded_Library_Date"]; present != (tc.date != "") || present && got != tc.date {
+				t.Errorf("Encoded_Library_Date = %v (present %v), want %q", got, present, tc.date)
+			}
+			assertMatroskaTextRow(t, RenderText(reports), "Writing library", tc.display)
+			assertMatroskaTextRow(t, RenderTextWithOptions(reports, TextRenderOptions{Language: "raw"}), "Encoded_Library/String", tc.display)
+		})
 	}
-	attachCanonicalStore(&report)
-	audio := renderedJSONTrack(t, []Report{report}, StreamAudio)
-	if audio["Encoded_Library"] != vendor || audio["Encoded_Library_Name"] != "libFLAC" || audio["Encoded_Library_Version"] != "20070917" || audio["Encoded_Library_Date"] != "2007-09-17" {
-		t.Fatalf("JSON audio = %#v", audio)
-	}
-	assertMatroskaTextRow(t, RenderText([]Report{report}), "Writing library", "libFLAC 20070917 (2007-09-17)")
-	assertMatroskaTextRow(t, RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}), "Encoded_Library/String", "libFLAC 20070917 (2007-09-17)")
+}
+
+func FuzzFLACVendorDate(f *testing.F) {
+	f.Add("20230230")
+	f.Add("20240229")
+	f.Fuzz(func(t *testing.T, token string) {
+		if len(token) != 8 || !isAllDigits(token) {
+			return
+		}
+		_, version, date := splitFLACEncodedLibrary("reference libFLAC " + token)
+		if version != token {
+			t.Fatalf("version = %q, want %q", version, token)
+		}
+		if date != "" {
+			parsed, err := time.Parse(time.DateOnly, date)
+			if err != nil || parsed.Format("20060102") != token {
+				t.Fatalf("invalid date %q for %q", date, token)
+			}
+		}
+	})
 }
 
 // TestMP4FLACZeroChannelMaskOmitsLayout checks that a dfLa VORBIS_COMMENT
