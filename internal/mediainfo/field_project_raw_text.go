@@ -1319,8 +1319,12 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 			}
 			return value
 		}
-	case "CodecID", "PixelAspectRatio":
+	case "CodecID":
 		if value := structured[label]; value != "" {
+			return value
+		}
+	case "PixelAspectRatio":
+		if value, ok := structured[label]; ok {
 			return value
 		}
 	case "UniqueID/String":

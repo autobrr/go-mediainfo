@@ -143,6 +143,8 @@ func buildJSONStreamFields(stream Stream, order int, typeOrder int, containerFor
 	fields = normalizeContainerComputedJSON(stream.Kind, fields, containerFormat, stream.JSONPreserveDisplayAR)
 	if !stream.JSONSkipComputed {
 		fields = append(fields, buildJSONComputedFields(stream.Kind, fields, containerFormat, stream.JSONSkipFrameRateRatio, stream.mkvOmitDerivedFLACLayout)...)
+	} else if stream.legacyRecomputePAR {
+		fields = append(fields, buildJSONComputedVideoPAR(stream.Kind, fields)...)
 	}
 	return sortJSONFieldsForContainer(stream.Kind, fields, containerFormat)
 }
@@ -150,14 +152,14 @@ func buildJSONStreamFields(stream Stream, order int, typeOrder int, containerFor
 func normalizeContainerComputedJSON(kind StreamKind, fields []jsonKV, containerFormat string, preserveDisplayAspect ...bool) []jsonKV {
 	preserveMatroskaDisplayAspect := len(preserveDisplayAspect) > 0 && preserveDisplayAspect[0]
 	if kind == StreamVideo && strings.EqualFold(containerFormat, "Matroska") {
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
+		width := jsonFieldFloat(fields, "Width")
+		height := jsonFieldFloat(fields, "Height")
 		if width > 0 && height > 0 {
-			pixelAspect, _ := strconv.ParseFloat(jsonFieldValue(fields, "PixelAspectRatio"), 64)
+			pixelAspect := jsonFieldFloat(fields, "PixelAspectRatio")
 			if pixelAspect <= 0 {
 				pixelAspect = 1
 			}
-			displayAspect, _ := strconv.ParseFloat(jsonFieldValue(fields, "DisplayAspectRatio"), 64)
+			displayAspect := jsonFieldFloat(fields, "DisplayAspectRatio")
 			if preserveMatroskaDisplayAspect || displayAspect > 0 {
 				return fields
 			}
@@ -174,9 +176,9 @@ func normalizeContainerComputedJSON(kind StreamKind, fields []jsonKV, containerF
 		if jsonFieldValue(fields, "DisplayAspectRatio") != "" {
 			return fields
 		}
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
-		par, _ := strconv.ParseFloat(jsonFieldValue(fields, "PixelAspectRatio"), 64)
+		width := jsonFieldFloat(fields, "Width")
+		height := jsonFieldFloat(fields, "Height")
+		par := jsonFieldFloat(fields, "PixelAspectRatio")
 		if width > 0 && height > 0 && par > 0 {
 			fields = setJSONField(fields, "DisplayAspectRatio", formatJSONFloat((width/height)*par))
 		}
@@ -546,21 +548,44 @@ func buildJSONComputedFields(kind StreamKind, fields []jsonKV, containerFormat s
 		}
 	}
 
-	if kind == StreamVideo {
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
-		if width > 0 && height > 0 {
-			if jsonFieldValue(fields, "PixelAspectRatio") == "" {
-				displayAspect, err := strconv.ParseFloat(jsonFieldValue(fields, "DisplayAspectRatio"), 64)
-				if err == nil && displayAspect > 0 {
-					pixelAspect := displayAspect / (width / height)
-					out = append(out, jsonKV{Key: "PixelAspectRatio", Val: formatJSONFloat(pixelAspect)})
-				}
-			}
-		}
-	}
+	out = append(out, buildJSONComputedVideoPAR(kind, fields)...)
 
 	return out
+}
+
+func buildJSONComputedVideoPAR(kind StreamKind, fields []jsonKV) []jsonKV {
+	if kind != StreamVideo || slices.ContainsFunc(fields, func(f jsonKV) bool { return f.Key == "PixelAspectRatio" }) {
+		return nil
+	}
+	width := jsonFieldFloat(fields, "Width")
+	height := jsonFieldFloat(fields, "Height")
+	displayAspect := jsonFieldFloat(fields, "DisplayAspectRatio")
+	if width > 0 && height > 0 && displayAspect > 0 {
+		return []jsonKV{{Key: "PixelAspectRatio", Val: formatJSONFloat(displayAspect / (width / height))}}
+	}
+	return nil
+}
+
+func jsonFieldFloat(fields []jsonKV, key string) float64 {
+	for _, field := range fields {
+		if field.Key != key {
+			continue
+		}
+		text := field.Val
+		if field.Raw {
+			node, err := parseStructuredNode(field.Val)
+			if err != nil || (node.Kind != structuredString && node.Kind != structuredNumber) {
+				return 0
+			}
+			text = node.Text
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0
+		}
+		return value
+	}
+	return 0
 }
 
 func jsonFieldValue(fields []jsonKV, key string) string {

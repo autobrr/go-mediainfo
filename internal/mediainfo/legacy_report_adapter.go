@@ -358,6 +358,7 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 	}
 	if derivedStale["PixelAspectRatio"] && findField(stream.Fields, parRow) == findField(snapshot.Fields, parRow) {
 		stream.Fields = slices.DeleteFunc(stream.Fields, func(field Field) bool { return field.Name == parRow })
+		stream.legacyRecomputePAR = true
 	}
 	// Friendly format and language rows cannot recover their canonical facts
 	// (including language suffix case), so keep a fact unless its row was edited.

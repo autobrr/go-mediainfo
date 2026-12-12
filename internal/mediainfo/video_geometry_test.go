@@ -1183,15 +1183,161 @@ func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
 		t.Errorf("deleted row: JSON PAR = %v", got)
 	}
 	assertVideoPAR(t, "deleted row", deleted, "")
-	report.Streams[0].JSONRaw = map[string]string{"Width": "640"}
-	if got := renderedJSONTrack(t, []Report{report}, StreamVideo)["PixelAspectRatio"]; got != "1.325" {
-		t.Errorf("raw width edit: PAR = %v, want 1.325", got)
+	cloneEdited := func(mutate func(*Stream)) Report {
+		edited := report
+		edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+		mutate(&edited.Streams[0])
+		return edited
 	}
-	assertVideoPAR(t, "raw width edit", report, "1.325")
+	for _, tc := range []struct {
+		key    string
+		values []string
+		want   string
+	}{
+		{"Width", []string{"640", `"640"`}, "1.325"},
+		{"Height", []string{"360", `"360"`}, "0.750"},
+		{"DisplayAspectRatio", []string{"1.333", `"1.333"`}, "0.755"},
+	} {
+		for _, value := range tc.values {
+			edited := cloneEdited(func(s *Stream) { s.JSONRaw = map[string]string{tc.key: value} })
+			if got := renderedJSONTrack(t, []Report{edited}, StreamVideo)["PixelAspectRatio"]; got != tc.want {
+				t.Errorf("raw %s=%s: PAR = %v, want %s", tc.key, value, got, tc.want)
+			}
+			if !strings.Contains(RenderXML([]Report{edited}), "<PixelAspectRatio>"+tc.want+"</PixelAspectRatio>") {
+				t.Errorf("raw %s=%s XML: want PAR %s", tc.key, value, tc.want)
+			}
+			assertVideoPAR(t, "raw "+tc.key+"="+value, edited, tc.want)
+		}
+	}
+	rawOverride := cloneEdited(func(s *Stream) { s.JSONRaw = map[string]string{"Width": `"640"`}; s.JSON["PixelAspectRatio"] = "1.234" })
+	if got := renderedJSONTrack(t, []Report{rawOverride}, StreamVideo)["PixelAspectRatio"]; got != "1.234" {
+		t.Errorf("raw quoted width + explicit PAR: PAR = %v, want 1.234", got)
+	}
+	assertVideoPAR(t, "raw quoted width + explicit PAR", rawOverride, "1.234")
+	rawDeleted := cloneEdited(func(s *Stream) {
+		s.JSONRaw = map[string]string{"Width": `"640"`}
+		s.Fields = slices.DeleteFunc(s.Fields, func(f Field) bool { return f.Name == "Pixel aspect ratio" })
+	})
+	if got, ok := renderedJSONTrack(t, []Report{rawDeleted}, StreamVideo)["PixelAspectRatio"]; ok {
+		t.Errorf("raw quoted width + deleted PAR row: JSON PAR = %v", got)
+	}
+	assertVideoPAR(t, "raw quoted width + deleted PAR row", rawDeleted, "")
 	for _, value := range []string{"1.234", `"1.234"`} {
-		report.Streams[0].JSONRaw = map[string]string{"PixelAspectRatio": value}
-		assertVideoPAR(t, "raw PAR "+value, report, "1.234")
+		assertVideoPAR(t, "raw PAR "+value, cloneEdited(func(s *Stream) { s.JSONRaw = map[string]string{"PixelAspectRatio": value} }), "1.234")
 	}
+	emptyRawPAR := cloneEdited(func(s *Stream) { s.JSONRaw = map[string]string{"PixelAspectRatio": `""`} })
+	if got, ok := renderedJSONTrack(t, []Report{emptyRawPAR}, StreamVideo)["PixelAspectRatio"]; !ok || got != "" {
+		t.Errorf("raw empty PAR JSON = %v (present=%v), want empty string", got, ok)
+	}
+	assertVideoPAR(t, "raw empty PAR", emptyRawPAR, "")
+}
+
+func TestOggTheoraPixelAspectRatioAfterPublicEdit(t *testing.T) {
+	makeReport := func(w, h, parNum, parDen uint32) Report {
+		stream := canonicalOggVideoStream(&oggLogicalStream{
+			serial: 1, format: "Theora", width: w, height: h,
+			pixelAspectNum: parNum, pixelAspectDen: parDen,
+			frameRateNum: 30, frameRateDen: 1,
+		}, 10.0, 0)
+		report := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}}},
+			Streams: []Stream{stream},
+		}
+		attachCanonicalStore(&report)
+		return report
+	}
+
+	report := makeReport(848, 480, 1, 1)
+	if !report.Streams[0].JSONSkipComputed {
+		t.Fatal("Theora fixture must retain JSONSkipComputed")
+	}
+	if track := renderedJSONTrack(t, []Report{report}, StreamVideo); track["PixelAspectRatio"] != "1.000" {
+		t.Fatalf("unedited Theora PAR = %v, want 1.000", track["PixelAspectRatio"])
+	} else if _, has := track["FrameCount"]; has {
+		t.Fatalf("unedited Theora unexpectedly synthesized FrameCount = %v", track["FrameCount"])
+	}
+	assertVideoPAR(t, "unedited Theora", report, "1.000")
+
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*Stream)
+		wantPAR   string
+		absentPAR bool
+	}{
+		{"width_field", func(s *Stream) { s.Fields = setFieldValue(s.Fields, "Width", "640 pixels") }, "1.325", false},
+		{"width_json", func(s *Stream) { s.JSON["Width"] = "640" }, "1.325", false},
+		{"width_raw_num", func(s *Stream) { s.JSONRaw = map[string]string{"Width": "640"} }, "1.325", false},
+		{"width_raw_str", func(s *Stream) { s.JSONRaw = map[string]string{"Width": `"640"`} }, "1.325", false},
+		{"height_json", func(s *Stream) { s.JSON["Height"] = "360" }, "0.750", false},
+		{"dar_json", func(s *Stream) { s.JSON["DisplayAspectRatio"] = "1.333" }, "0.755", false},
+		{"explicit_par_json", func(s *Stream) { s.JSON["Width"] = "640"; s.JSON["PixelAspectRatio"] = "1.234" }, "1.234", false},
+		{"explicit_par_row", func(s *Stream) {
+			s.JSON["Width"] = "640"
+			s.Fields = setFieldValue(s.Fields, "Pixel aspect ratio", "1.234")
+		}, "1.234", false},
+		{"deleted_par_row_with_width", func(s *Stream) {
+			s.JSON["Width"] = "640"
+			s.Fields = slices.DeleteFunc(s.Fields, func(f Field) bool { return f.Name == "Pixel aspect ratio" })
+		}, "", true},
+		{"empty_raw_par_with_width", func(s *Stream) {
+			s.JSONRaw = map[string]string{"Width": `"640"`, "PixelAspectRatio": `""`}
+		}, "", false},
+		{"empty_scalar_par_with_width", func(s *Stream) {
+			s.JSON["Width"] = "640"
+			s.JSON["PixelAspectRatio"] = ""
+		}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited := report
+			edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+			tc.mutate(&edited.Streams[0])
+			xmlOut := RenderXML([]Report{edited})
+			if tc.wantPAR == "" && !tc.absentPAR {
+				jsonOut := RenderJSON([]Report{edited})
+				if strings.Count(jsonOut, `"PixelAspectRatio":`) != 1 || !strings.Contains(jsonOut, `"PixelAspectRatio":""`) ||
+					strings.Count(xmlOut, "<PixelAspectRatio>") != 1 || !strings.Contains(xmlOut, "<PixelAspectRatio></PixelAspectRatio>") {
+					t.Error("expected exactly one empty PAR in JSON and XML")
+				}
+			}
+			track := renderedJSONTrack(t, []Report{edited}, StreamVideo)
+			if _, has := track["FrameCount"]; has {
+				t.Errorf("synthesized disabled computed FrameCount = %v", track["FrameCount"])
+			}
+			if strings.Contains(xmlOut, "<FrameCount>") {
+				t.Errorf("XML synthesized disabled computed FrameCount")
+			}
+			if tc.absentPAR {
+				if got, ok := track["PixelAspectRatio"]; ok {
+					t.Errorf("JSON PAR = %v, want absent", got)
+				}
+				if strings.Contains(xmlOut, "<PixelAspectRatio>") {
+					t.Errorf("XML unexpectedly contains PixelAspectRatio")
+				}
+			} else {
+				if got, ok := track["PixelAspectRatio"]; !ok || got != tc.wantPAR {
+					t.Errorf("JSON PAR = %v (present=%v), want %q", got, ok, tc.wantPAR)
+				}
+				if tc.wantPAR != "" && !strings.Contains(xmlOut, "<PixelAspectRatio>"+tc.wantPAR+"</PixelAspectRatio>") {
+					t.Errorf("XML missing PixelAspectRatio %s", tc.wantPAR)
+				}
+			}
+			assertVideoPAR(t, tc.name, edited, tc.wantPAR)
+		})
+	}
+
+	// Unrelated edit must preserve original parser precision (4/3 -> 1.333, not 1.778/(320/240)=1.334).
+	nonSquare := makeReport(320, 240, 4, 3)
+	unrelated := nonSquare
+	unrelated.Streams = []Stream{cloneLegacyStream(nonSquare.Streams[0])}
+	unrelated.Streams[0].Fields = append(unrelated.Streams[0].Fields, Field{Name: "Title", Value: "Edited"})
+	track := renderedJSONTrack(t, []Report{unrelated}, StreamVideo)
+	if track["PixelAspectRatio"] != "1.333" {
+		t.Errorf("unrelated edit changed Theora PAR precision: got %v, want 1.333", track["PixelAspectRatio"])
+	}
+	if _, has := track["FrameCount"]; has {
+		t.Errorf("unrelated edit synthesized disabled FrameCount = %v", track["FrameCount"])
+	}
+	assertVideoPAR(t, "unrelated Theora edit", unrelated, "1.333")
 }
 
 func TestMP4AspectRatioPrecedenceAndPrecisionIssue85(t *testing.T) {
