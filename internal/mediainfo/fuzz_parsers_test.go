@@ -64,6 +64,17 @@ func FuzzMP4ExtendedLanguage(f *testing.F) {
 	})
 }
 
+func FuzzParseDolbyVisionRPU(f *testing.F) {
+	for _, name := range []string{"fel_orig.bin", "mel_orig.bin", "profile5.bin", "cmv40_full_rpu.bin"} {
+		f.Add(readRPUFixture(f, name))
+	}
+	f.Fuzz(func(_ *testing.T, nal []byte) {
+		nal = fuzzLimit(nal)
+		_, _ = parseDolbyVisionRPUNAL(nal)
+		_, _ = parseDolbyVisionRPU(nal)
+	})
+}
+
 func fuzzLimit(data []byte) []byte {
 	if len(data) > fuzzParserMaxBytes {
 		return data[:fuzzParserMaxBytes]
@@ -138,8 +149,10 @@ func FuzzParseHEVCLengthPrefixedNALUnits(f *testing.F) {
 	f.Add([]byte{0x00, 0x00, 0x00, 0x02, 0x42, 0x01}, uint8(4))
 
 	f.Fuzz(func(_ *testing.T, data []byte, lengthSize uint8) {
-		var info hevcHDRInfo
-		_, _ = parseHEVCNALUnitsLengthPrefixed(fuzzLimit(data), int(lengthSize%5), &info)
+		for _, rpuOnly := range []bool{false, true} {
+			var info hevcHDRInfo
+			_, _ = parseHEVCNALUnitsLengthPrefixed(fuzzLimit(data), int(lengthSize%5), &info, rpuOnly)
+		}
 	})
 }
 

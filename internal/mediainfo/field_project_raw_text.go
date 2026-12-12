@@ -218,7 +218,7 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 					continue
 				}
 				value := structuredNodeText(member.Value)
-				if !rawTextExtraVisible(member.Key, value) {
+				if !rawTextExtraMemberVisible(member) {
 					continue
 				}
 				label := rawFieldLabel(member.Key)
@@ -974,6 +974,17 @@ func formatRawTextDelay(value string) string {
 		milliseconds = -milliseconds
 	}
 	return fmt.Sprintf("%s%ds %dms", sign, milliseconds/1000, milliseconds%1000)
+}
+
+// rawTextExtraMemberVisible reports whether a member of "extra" gets a raw
+// text row. The Dolby Vision group read from the RPUs has none: MediaInfoLib
+// has it after v26.10, and the text output stays as in v23.04. A tag of the
+// same name is a string and keeps its row.
+func rawTextExtraMemberVisible(member structuredMember) bool {
+	if member.Key == "DolbyVision" && member.Value.Kind == structuredArray {
+		return false
+	}
+	return rawTextExtraVisible(member.Key, structuredNodeText(member.Value))
 }
 
 // rawTextExtraVisible excludes diagnostic/statistical members that MediaInfo

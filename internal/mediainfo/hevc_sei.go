@@ -1,6 +1,7 @@
 package mediainfo
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 )
@@ -28,6 +29,8 @@ type hevcHDRInfo struct {
 	encoderName    string
 	encoderVersion string
 	timeCode       string
+	// dolbyVisionRPU counts the Dolby Vision RPUs (NAL unit type 62) seen.
+	dolbyVisionRPU dolbyVisionRPUInfo
 }
 
 func (info *hevcHDRInfo) complete() bool {
@@ -47,17 +50,30 @@ func (info *hevcHDRInfo) sampleScanDone() bool {
 }
 
 func parseHEVCSampleHDR(sample []byte, nalLengthSize int, info *hevcHDRInfo) (h264SPSInfo, bool) {
+	return parseHEVCSample(sample, nalLengthSize, info, false)
+}
+
+// parseHEVCSampleDolbyVisionRPU reads only the Dolby Vision RPUs of a sample,
+// for a stream whose other metadata is complete.
+func parseHEVCSampleDolbyVisionRPU(sample []byte, nalLengthSize int, info *hevcHDRInfo) {
+	parseHEVCSample(sample, nalLengthSize, info, true)
+}
+
+// parseHEVCSample walks the NAL units of a sample. The RPU is the last one of
+// an access unit, after the slices, so when the scan has all it looks for
+// before them, the walk goes on for the RPU alone.
+func parseHEVCSample(sample []byte, nalLengthSize int, info *hevcHDRInfo, rpuOnly bool) (h264SPSInfo, bool) {
 	if len(sample) == 0 || info == nil {
 		return h264SPSInfo{}, false
 	}
 	if nalLengthSize > 0 && nalLengthSize <= 4 {
-		return parseHEVCNALUnitsLengthPrefixed(sample, nalLengthSize, info)
+		return parseHEVCNALUnitsLengthPrefixed(sample, nalLengthSize, info, rpuOnly)
 	}
-	parseHEVCNALUnitsAnnexB(sample, info)
+	parseHEVCNALUnitsAnnexB(sample, info, rpuOnly)
 	return h264SPSInfo{}, false
 }
 
-func parseHEVCNALUnitsLengthPrefixed(sample []byte, nalLengthSize int, info *hevcHDRInfo) (h264SPSInfo, bool) {
+func parseHEVCNALUnitsLengthPrefixed(sample []byte, nalLengthSize int, info *hevcHDRInfo, rpuOnly bool) (h264SPSInfo, bool) {
 	var sps h264SPSInfo
 	spsFound := false
 	for offset := 0; offset+nalLengthSize <= len(sample); {
@@ -70,6 +86,11 @@ func parseHEVCNALUnitsLengthPrefixed(sample []byte, nalLengthSize int, info *hev
 			break
 		}
 		nal := sample[offset : offset+nalSize]
+		offset += nalSize
+		if rpuOnly {
+			parseHEVCDolbyVisionRPU(nal, info)
+			continue
+		}
 		if !spsFound && len(nal) >= 2 && (nal[0]>>1)&0x3F == 33 {
 			parsed := parseHEVCSPS(nal)
 			if parsed.Width > 0 && parsed.Height > 0 {
@@ -78,30 +99,28 @@ func parseHEVCNALUnitsLengthPrefixed(sample []byte, nalLengthSize int, info *hev
 			}
 		}
 		parseHEVCNAL(nal, info)
-		if info.sampleScanDone() && spsFound {
-			return sps, true
-		}
-		offset += nalSize
+		rpuOnly = info.sampleScanDone() && spsFound
 	}
 	return sps, spsFound
 }
 
-func parseHEVCNALUnitsAnnexB(sample []byte, info *hevcHDRInfo) {
-	start := findAnnexBStart(sample, 0)
+func parseHEVCNALUnitsAnnexB(sample []byte, info *hevcHDRInfo, rpuOnly bool) {
+	start, startLen := findAnnexBStartCode(sample, 0)
 	for start >= 0 {
-		next := findAnnexBStart(sample, start+3)
+		next, nextLen := findAnnexBStartCode(sample, start+startLen)
 		end := len(sample)
 		if next >= 0 {
 			end = next
 		}
-		nal := sample[start:end]
-		if len(nal) > 0 {
+		// zero bytes before a start code are padding of the byte stream
+		nal := bytes.TrimRight(sample[start+startLen:end], "\x00")
+		if rpuOnly {
+			parseHEVCDolbyVisionRPU(nal, info)
+		} else {
 			parseHEVCNAL(nal, info)
+			rpuOnly = info.sampleScanDone()
 		}
-		if info.sampleScanDone() || next < 0 {
-			return
-		}
-		start = next
+		start, startLen = next, nextLen
 	}
 }
 
@@ -123,18 +142,19 @@ func readNALSize(sample []byte, size int) int {
 	}
 }
 
-func findAnnexBStart(data []byte, start int) int {
-	for i := start; i+3 <= len(data); i++ {
-		if data[i] == 0x00 && data[i+1] == 0x00 {
-			if data[i+2] == 0x01 {
-				return i + 3
-			}
-			if i+3 < len(data) && data[i+2] == 0x00 && data[i+3] == 0x01 {
-				return i + 4
-			}
-		}
+// hevcNALDolbyVisionRPU is the unspecified NAL unit type that Dolby Vision
+// uses for its RPU.
+const hevcNALDolbyVisionRPU = 62
+
+// parseHEVCDolbyVisionRPU counts the NAL unit when it is a Dolby Vision RPU
+// whose CRC matches.
+func parseHEVCDolbyVisionRPU(nal []byte, info *hevcHDRInfo) {
+	if len(nal) < 2 || (nal[0]>>1)&0x3F != hevcNALDolbyVisionRPU {
+		return
 	}
-	return -1
+	if rpu, ok := parseDolbyVisionRPUNAL(nal); ok {
+		info.dolbyVisionRPU.add(rpu)
+	}
 }
 
 func parseHEVCNAL(nal []byte, info *hevcHDRInfo) {
@@ -142,6 +162,10 @@ func parseHEVCNAL(nal []byte, info *hevcHDRInfo) {
 		return
 	}
 	nalType := (nal[0] >> 1) & 0x3F
+	if nalType == hevcNALDolbyVisionRPU {
+		parseHEVCDolbyVisionRPU(nal, info)
+		return
+	}
 	if nalType != 39 && nalType != 40 {
 		return
 	}

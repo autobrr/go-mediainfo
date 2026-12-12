@@ -109,15 +109,24 @@ func probeMP4AC3(reader io.ReaderAt, track MP4Track) (ac3Info, bool) {
 }
 
 // probeMP4HEVC merges configuration-record SEI with a bounded prefix of
-// length-prefixed HEVC samples.
+// length-prefixed HEVC samples. The SEI scan ends with the sample that
+// completes it. A Dolby Vision track is read on to the end of the prefix for
+// its RPUs: the report counts them, so every track is counted over the same
+// samples.
 func probeMP4HEVC(reader io.ReaderAt, track MP4Track) hevcHDRInfo {
 	result := track.hevcSEI
 	if track.hevcNALLengthSize <= 0 {
 		return result
 	}
+	metadataDone := false
 	for _, sample := range readMP4SampleHead(reader, track, mp4CodecProbeSamples) {
+		if metadataDone {
+			parseHEVCSampleDolbyVisionRPU(sample, track.hevcNALLengthSize, &result)
+			continue
+		}
 		parseHEVCSampleHDR(sample, track.hevcNALLengthSize, &result)
-		if result.hasMastering && result.maxCLL > 0 && result.maxFALL > 0 && result.x265Seen {
+		metadataDone = result.hasMastering && result.maxCLL > 0 && result.maxFALL > 0 && result.x265Seen
+		if metadataDone && !track.hasDolbyVision {
 			break
 		}
 	}
@@ -226,6 +235,9 @@ func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track M
 		builder.Structured("HDR_Format_Compression", "None / ")
 		builder.Structured("HDR_Format_Compatibility", strings.Join(compactStrings(compatibility), " / "))
 		node := structuredObjectFromKVs([]jsonKV{{Key: "CodecConfigurationBox", Val: "hvcC+dvvC"}})
+		if member, ok := hdr.dolbyVisionRPU.extraMember(); ok {
+			node.Object = append(node.Object, member)
+		}
 		builder.OverrideStructuredNode("extra", node)
 	} else if hdr.hasMastering {
 		builder.Fill("HDR_Format", "SMPTE ST 2086", "HDR format", "SMPTE ST 2086, HDR10 compatible")
