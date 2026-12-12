@@ -205,8 +205,10 @@ type mpeg4VOLInfo struct {
 func parseMPEG4VOL(data []byte) mpeg4VOLInfo {
 	// ISO/IEC 14496-2 Visual Object Layer (VOL) parsing.
 	br := newMPEG4BitReader(data)
-	_ = br.readBitsValue(1) // random_accessible_vol
-	_ = br.readBitsValue(8) // video_object_type_indication
+	_ = br.readBitsValue(1)          // random_accessible_vol
+	if br.readBitsValue(8) == 0x12 { // Fine Granularity Scalable uses a different VOL layout.
+		return mpeg4VOLInfo{}
+	}
 	volVerID := uint64(1)
 	if br.readBitsValue(1) == 1 { // is_object_layer_identifier
 		volVerID = br.readBitsValue(4) // video_object_layer_verid
