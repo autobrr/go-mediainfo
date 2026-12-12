@@ -38,6 +38,8 @@ Never put release names or media-library paths in anything that lands on GitHub:
 
 ## Deliberate differences from official v23.04
 
+- Matroska display defaults (issue #84). With DisplayUnit 0, each missing display axis defaults to the corresponding pixel dimension after PixelCrop. Two authored Matroska controls with no display dimensions and non-square codec SAR retain the codec ratio as primary in v23.04. Use the defaulted container ratio as primary and retain the distinct codec ratio as Original.
+
 Do not change these back to official. Each line is a measured fact, a newer upstream convention, or a safety rule, except the specific maintainer-approved DVD gap convention in ADR 0002. Before you add a line, read `docs/adr/0001-parity-baseline-and-output-scope.md`: it sets when v26.10 behavior wins and which outputs count.
 
 DVD uses the reference in `docs/adr/0002-dvd-parity-reference.md`. Keep evidence-backed corrections and safety rules even when that reference disagrees.
@@ -54,6 +56,7 @@ DVD uses the reference in `docs/adr/0002-dvd-parity-reference.md`. Keep evidence
 - Maintainer-approved convention: for incomplete DVD title sets, continuation retains existing numbered members after a gap. v26.10 sometimes stops before a gap and sometimes selects later members; its sizes are accurate for its selection. Keep go-mediainfo's existing selection rather than reproducing that inconsistent convention. ADR 0002, issue #248.
 - Measured fact: MPEG-PS RLE `Duration` is omitted when resets or ambiguous 33-bit PTS steps do not establish a coherent timeline, for DVD and generic MPEG-PS. Verified v23.04 and v26.10 binaries can report unsupported long spans for crafted forward jumps. Known-invalid RLE timing also cannot supply container duration or its global fallback, or infer video duration/frame count without independent timing evidence; overall bitrate follows the remaining supported duration. Keep ordinary spans and continuously observed wraps. PR #249.
 - Measured fact: AAC `Errors: Missing ID_END` on sample `mkv-07`: official reports it, but its SBR parser overruns the fill element. Our walk consumes each frame bit-exactly and finds `ID_END`. Issue #34, PR #35.
+- Measured fact: Matroska AV1 `Sampled_Width` and `Sampled_Height` need a shown key frame that codes the sequence's maximum size, with no size override, super-resolution or different render size. Other cases stay absent. FFmpeg frame headers establish 3840×2160 on AV1-002 and 3840×1600 on AV1-003, where v23.04 reports no AV1 stream facts. Issue #88.
 - Newer upstream convention: `Encoded_Application_Name` and `Encoded_Application_Version` are split, as in newer MediaInfo. The Matroska General `Encoded_Library` (MuxingApp) is split into name and version the same way. Issue #83.
 - Measured fact: a Matroska cover attachment produces an Image track, and General shows `Cover_Description`, `Cover_Mime`, `Cover_Type` and `ImageCount`. Official v23.04 has none.
 - Measured fact: Ogg FLAC General keeps `Writing application` and `Title` from the FLAC Vorbis comments. Official v23.04 drops them for Ogg FLAC only, and keeps them for standalone FLAC and Ogg Vorbis. Issue #55.

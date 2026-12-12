@@ -95,7 +95,7 @@ func normalizeVideoFrameRates(general *Stream, streams []Stream) {
 			if density := formatBitsPerPixelFrame(bps, w, h, fps); density != "" {
 				if value, _ := canonicalSeedValue(*stream, "Bits-(Pixel*Frame)"); value != "" {
 					replaceCanonicalSeedFill(stream, "Bits-(Pixel*Frame)", density, "Bits/(Pixel*Frame)", density)
-				} else {
+				} else if _, hasText := canonicalSeedTextValue(*stream, "Bits/(Pixel*Frame)"); hasText {
 					replaceCanonicalSeedText(stream, "Bits/(Pixel*Frame)", density)
 				}
 			}

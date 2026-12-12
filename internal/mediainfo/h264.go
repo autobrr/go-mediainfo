@@ -367,11 +367,25 @@ func parseH264SPS(nal []byte) h264SPSInfo {
 		}
 	}
 
-	refFrames := br.readUE()
-	_ = br.readBitsValue(1)
-	picWidthMbsMinus1 := br.readUE()
-	picHeightMapUnitsMinus1 := br.readUE()
+	refFrames, ok := br.readUEWithOk()
+	if !ok || refFrames < 0 {
+		return h264SPSInfo{}
+	}
+	if br.readBitsValue(1) == ^uint64(0) {
+		return h264SPSInfo{}
+	}
+	picWidthMbsMinus1, ok := br.readUEWithOk()
+	if !ok || picWidthMbsMinus1 < 0 || picWidthMbsMinus1 > 1<<20 {
+		return h264SPSInfo{}
+	}
+	picHeightMapUnitsMinus1, ok := br.readUEWithOk()
+	if !ok || picHeightMapUnitsMinus1 < 0 || picHeightMapUnitsMinus1 > 1<<20 {
+		return h264SPSInfo{}
+	}
 	frameMbsOnly := br.readBitsValue(1)
+	if frameMbsOnly == ^uint64(0) {
+		return h264SPSInfo{}
+	}
 	progressive := frameMbsOnly == 1
 	mbaff := false
 	frameMbsOnlyInt := 0
@@ -379,33 +393,48 @@ func parseH264SPS(nal []byte) h264SPSInfo {
 		frameMbsOnlyInt = 1
 	}
 	if frameMbsOnly == 0 {
-		mbaff = br.readBitsValue(1) == 1
+		v := br.readBitsValue(1)
+		if v == ^uint64(0) {
+			return h264SPSInfo{}
+		}
+		mbaff = v == 1
 	}
-	_ = br.readBitsValue(1)
+	if br.readBitsValue(1) == ^uint64(0) {
+		return h264SPSInfo{}
+	}
 	cropFlag := br.readBitsValue(1)
+	if cropFlag == ^uint64(0) {
+		return h264SPSInfo{}
+	}
 	var cropLeft, cropRight, cropTop, cropBottom int
 	if cropFlag == 1 {
-		cropLeft = br.readUE()
-		cropRight = br.readUE()
-		cropTop = br.readUE()
-		cropBottom = br.readUE()
+		if cropLeft, ok = br.readUEWithOk(); !ok || cropLeft < 0 {
+			return h264SPSInfo{}
+		}
+		if cropRight, ok = br.readUEWithOk(); !ok || cropRight < 0 {
+			return h264SPSInfo{}
+		}
+		if cropTop, ok = br.readUEWithOk(); !ok || cropTop < 0 {
+			return h264SPSInfo{}
+		}
+		if cropBottom, ok = br.readUEWithOk(); !ok || cropBottom < 0 {
+			return h264SPSInfo{}
+		}
 	}
 
-	codedWidth := (picWidthMbsMinus1 + 1) * 16
-	codedHeight := (picHeightMapUnitsMinus1 + 1) * 16
+	codedWidth := uint64(picWidthMbsMinus1+1) * 16
+	codedHeight := uint64(picHeightMapUnitsMinus1+1) * 16
 	if frameMbsOnly == 0 {
 		codedHeight *= 2
 	}
 	width := codedWidth
 	height := codedHeight
 	if cropFlag == 1 {
-		cropUnitX := 1
-		cropUnitY := 2 - frameMbsOnlyInt
-		if chromaFormat == 0 {
-			cropUnitX = 1
-		} else {
-			subWidthC := 1
-			subHeightC := 1
+		cropUnitX := uint64(1)
+		cropUnitY := uint64(2 - frameMbsOnlyInt)
+		if chromaFormat != 0 && !separateColourPlaneFlag {
+			subWidthC := uint64(1)
+			subHeightC := uint64(1)
 			if chromaFormat == 1 || chromaFormat == 2 {
 				subWidthC = 2
 			}
@@ -413,14 +442,15 @@ func parseH264SPS(nal []byte) h264SPSInfo {
 				subHeightC = 2
 			}
 			cropUnitX = subWidthC
-			cropUnitY = subHeightC * (2 - frameMbsOnlyInt)
+			cropUnitY = subHeightC * uint64(2-frameMbsOnlyInt)
 		}
-		if width > (cropLeft+cropRight)*cropUnitX {
-			width -= (cropLeft + cropRight) * cropUnitX
+		cropX, okX := checkedCropPixels(uint64(cropLeft), uint64(cropRight), cropUnitX)
+		cropY, okY := checkedCropPixels(uint64(cropTop), uint64(cropBottom), cropUnitY)
+		if !okX || !okY || cropX >= codedWidth || cropY >= codedHeight {
+			return h264SPSInfo{}
 		}
-		if height > (cropTop+cropBottom)*cropUnitY {
-			height -= (cropTop + cropBottom) * cropUnitY
-		}
+		width = codedWidth - cropX
+		height = codedHeight - cropY
 	}
 
 	frameRate := 0.0
@@ -596,6 +626,17 @@ func parseH264SPS(nal []byte) h264SPSInfo {
 	}
 	info.ChromaFormat = chromaFormatString(chromaFormat)
 	return info
+}
+
+func checkedCropPixels(a, b, unit uint64) (uint64, bool) {
+	if unit == 0 || a > ^uint64(0)-b {
+		return 0, false
+	}
+	sum := a + b
+	if sum > ^uint64(0)/unit {
+		return 0, false
+	}
+	return sum * unit, true
 }
 
 func h264SARFromIDC(idc uint64) (uint32, uint32, bool) {

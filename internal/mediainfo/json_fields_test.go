@@ -67,10 +67,10 @@ func TestNormalizeMatroskaDisplayAspectRatioBranchMatrix(t *testing.T) {
 			want: "1.333",
 		},
 		{
-			name: "near square AVC snaps to square",
+			name: "near square AVC preserves non-square pixel aspect ratio",
 			fields: []jsonKV{{Key: "Format", Val: "AVC"}, {Key: "Width", Val: "1920"}, {Key: "Height", Val: "1080"},
 				{Key: "PixelAspectRatio", Val: "0.999"}},
-			want: "1.778",
+			want: "1.776",
 		},
 	}
 	for _, tt := range tests {

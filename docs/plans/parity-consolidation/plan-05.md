@@ -21,8 +21,8 @@ Keep separate geometry evidence for container, coded and visible dimensions. App
 
 ## Acceptance criteria
 
-- [ ] Keep coded, container, visible, Sampled and Stored evidence distinct; honor valid pasp and matrix rotation semantics.
-- [ ] Do not manufacture Sampled dimensions from codec names or alter measured values to fit a display.
+- [x] Keep coded, container, visible, Sampled and Stored evidence distinct; honor valid pasp and matrix rotation semantics.
+- [x] Do not manufacture Sampled dimensions from codec names or alter measured values to fit a display.
 - [ ] Close #60 only with named DAR, selected-bitrate density, hidden components and the Plan 01 FPS/display contribution verified together.
 
 ## Dependencies and non-goals
@@ -40,3 +40,16 @@ Keep separate geometry evidence for container, coded and visible dimensions. App
 ## Implementation and outcome history
 
 2026-11-02: migrated the approved consolidation grouping; preserved closing ownership and current issue decisions.
+
+### Targeted validation on 2026-12-12
+
+The first review fixes were tested against base `6ee7ef3` on 31 issue witnesses and three Matroska AV1 controls. All 34 produced friendly and raw text, JSON, XML, CSV and HTML from both Go builds and the applicable official CLI (v23.04 outside DVD, v26.10 for DVD). These are targeted captures. The merge-ready corpus comparison remains pending.
+
+| Issues | Evidence and limits |
+| --- | --- |
+| #60, #89, #90 | C000232 shows 4:3, 30.000 FPS on General and Video, and density 0.132 from the selected 474 Kbps rather than the 512 Kbps nominal rate. |
+| #84 | Container and codec ratios are compared at three decimals. Of 219 authored ratio controls, 217 matched v23.04. The two absent-display cases follow the DisplayUnit 0 default recorded in AGENTS.md. C282701 is a DVD control with unchanged DAR 1.333 versus 1.778 in v26.10. |
+| #85–#87 | MP4 controls exercise square and non-square pasp, matrix rotation and independent container and stream sizes. Rotation leaves encoded dimensions unchanged. |
+| #88 | C609018, C609038 and C609044 exercise VP8 omission. The first-frame header on AV1-001 establishes the 3840×1604 Sampled pair reported by v23.04. The same evidence gives 3840×2160 on AV1-002 and 3840×1600 on AV1-003, where v23.04 omits the pair. |
+
+The final focused checks cover cropped HEVC with the same 720×480 visible picture and 720×576 stored raster in both header locations. At 1 Mb/s and 25 FPS both report 0.116 bits per pixel per frame. An authored AV1 control with private-only header stripping matches v23.04 on the JSON and text muxing mode. The subtitle regression test also checks private-only zlib reporting. The full Go suite, vet and changed-code lint passed after these fixes.

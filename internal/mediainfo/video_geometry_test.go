@@ -1,0 +1,1671 @@
+package mediainfo
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDisplayAspectRatioNamedIntervalsAndBoundaries(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"0", ""},
+		{"-1.500", ""},
+		{"abc", ""},
+		{"0.539", "0.539"},
+		{"0.540", "9:16"},
+		{"0.563", "9:16"},
+		{"0.579", "9:16"},
+		{"0.580", "0.580"},
+		{"1.229", "1.229"},
+		{"1.230", "5:4"},
+		{"1.269", "5:4"},
+		{"1.270", "1.270"},
+		{"1.299", "1.299"},
+		{"1.300", "4:3"},
+		{"1.313", "4:3"},
+		{"1.369", "4:3"},
+		{"1.370", "1.370"},
+		{"1.449", "1.449"},
+		{"1.450", "3:2"},
+		{"1.549", "3:2"},
+		{"1.550", "16:10"},
+		{"1.649", "16:10"},
+		{"1.650", "5:3"},
+		{"1.699", "5:3"},
+		{"1.700", "1.700"},
+		{"1.739", "1.739"},
+		{"1.740", "16:9"},
+		{"1.742", "16:9"},
+		{"1.743", "16:9"},
+		{"1.777", "16:9"},
+		{"1.819", "16:9"},
+		{"1.820", "1.85:1"},
+		{"1.853", "1.85:1"},
+		{"1.879", "1.85:1"},
+		{"1.880", "1.880"},
+		{"2.149", "2.149"},
+		{"2.150", "2.2:1"},
+		{"2.195", "2.2:1"},
+		{"2.197", "2.2:1"},
+		{"2.219", "2.2:1"},
+		{"2.220", "2.220"},
+		{"2.229", "2.229"},
+		{"2.230", "2.25:1"},
+		{"2.299", "2.25:1"},
+		{"2.300", "2.35:1"},
+		{"2.369", "2.35:1"},
+		{"2.370", "2.39:1"},
+		{"2.395", "2.39:1"},
+		{"2.400", "2.39:1"},
+		{"2.449", "2.39:1"},
+		{"2.450", "2.450"},
+		{"1.200", "1.200"},
+	}
+	for _, tc := range cases {
+		if got := formatDisplayAspectRatioString(tc.in); got != tc.want {
+			t.Errorf("formatDisplayAspectRatioString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDisplayAspectRatioOriginalProjectionAllRenderersAndLegacy(t *testing.T) {
+	cases := []struct {
+		name        string
+		container   string
+		dar         string
+		origDAR     string
+		wantDisplay string
+		wantOrig    string
+	}{
+		{"C007228_equal_16_9", "Matroska", "1.742", "1.743", "16:9", "16:9"},
+		{"C629648_equal_2_2_1", "Matroska", "2.195", "2.197", "2.2:1", "2.2:1"},
+		{"C608222_mp4_equal_16_9", "MPEG-4", "1.777", "1.778", "16:9", "16:9"},
+		{"distinct_named_and_decimal", "Matroska", "1.313", "1.853", "4:3", "1.85:1"},
+		{"adopted_2_39_1_range", "Matroska", "2.400", "1.200", "2.39:1", "1.200"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newCanonicalStreamBuilder(StreamVideo)
+			b.Fill("Format", "AVC", "Format", "AVC")
+			b.Fill("Width", "1920", "Width", "1 920 pixels")
+			b.Fill("Height", "1080", "Height", "1 080 pixels")
+			b.Structured("PixelAspectRatio", "1.000")
+			b.Fill("DisplayAspectRatio", tc.dar, "Display aspect ratio", tc.dar)
+			b.Structured("DisplayAspectRatio_Original", tc.origDAR)
+			report := Report{
+				General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: tc.container}}},
+				Streams: []Stream{b.Snapshot(canonicalStreamPolicy{})},
+			}
+			attachCanonicalStore(&report)
+
+			checkAll := func(label string, r Report) {
+				t.Helper()
+				friendly := normalizeText(RenderText([]Report{r}))
+				wantPrimary := padRight("Display aspect ratio", textLabelWidth) + ": " + tc.wantDisplay + "\n"
+				wantOriginal := padRight("Original display aspect ratio", textLabelWidth) + ": " + tc.wantOrig + "\n"
+				assertRowOrder(t, friendly, wantPrimary, wantOriginal)
+				if strings.Count(friendly, padRight("Display aspect ratio", textLabelWidth)+": ") != 1 {
+					t.Fatalf("%s: duplicate Display aspect ratio row:\n%s", label, friendly)
+				}
+				if strings.Count(friendly, padRight("Original display aspect ratio", textLabelWidth)+": ") != 1 {
+					t.Fatalf("%s: duplicate Original display aspect ratio row:\n%s", label, friendly)
+				}
+				raw := normalizeText(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}))
+				wantRawPrimary := padRawTextLabel("DisplayAspectRatio/String", 33) + ": " + tc.wantDisplay + "\n"
+				wantRawOriginal := padRawTextLabel("DisplayAspectRatio_Original/Stri", 33) + ": " + tc.wantOrig + "\n"
+				assertRowOrder(t, raw, wantRawPrimary, wantRawOriginal)
+				if strings.Count(raw, "DisplayAspectRatio_Original/Stri") != 1 {
+					t.Fatalf("%s: duplicate raw Original DAR:\n%s", label, raw)
+				}
+				csv := RenderCSV([]Report{r})
+				if !strings.Contains(csv, "Display aspect ratio,"+tc.wantDisplay+"\n") || !strings.Contains(csv, "Original display aspect ratio,"+tc.wantOrig+"\n") {
+					t.Fatalf("%s: CSV missing named DAR rows:\n%s", label, csv)
+				}
+				html := RenderHTML([]Report{r})
+				if !strings.Contains(html, "<td>Display aspect ratio</td><td>"+tc.wantDisplay+"</td>") || !strings.Contains(html, "<td>Original display aspect ratio</td><td>"+tc.wantOrig+"</td>") {
+					t.Fatalf("%s: HTML missing named DAR rows:\n%s", label, html)
+				}
+				jsonOut := RenderJSON([]Report{r})
+				if !strings.Contains(jsonOut, `"DisplayAspectRatio":"`+tc.dar+`"`) || !strings.Contains(jsonOut, `"DisplayAspectRatio_Original":"`+tc.origDAR+`"`) {
+					t.Fatalf("%s: JSON numeric DAR changed:\n%s", label, jsonOut)
+				}
+				xmlOut := RenderXML([]Report{r})
+				if !strings.Contains(xmlOut, "<DisplayAspectRatio>"+tc.dar+"</DisplayAspectRatio>") || !strings.Contains(xmlOut, "<DisplayAspectRatio_Original>"+tc.origDAR+"</DisplayAspectRatio_Original>") {
+					t.Fatalf("%s: XML numeric DAR changed:\n%s", label, xmlOut)
+				}
+			}
+
+			checkAll("canonical", report)
+			// Mutate an unrelated field to trigger legacy/public Report rebuild.
+			mutated := report
+			mutated.Streams = append([]Stream(nil), report.Streams...)
+			mutated.Streams[0].Fields = append(append([]Field(nil), report.Streams[0].Fields...), Field{Name: "Title", Value: "Edited"})
+			checkAll("legacy-rebuild", mutated)
+		})
+	}
+}
+
+func TestAVIVideoHidesPARAndUsesSharedNamedDAR(t *testing.T) {
+	cases := []struct {
+		name      string
+		w, h      uint32
+		wantDAR   string
+		wantLabel string
+	}{
+		{"4_3_witness", 640, 480, "1.333", "4:3"},
+		{"near_16_9_witness", 853, 480, "1.777", "16:9"},
+		{"unnamed_decimal", 600, 500, "1.200", "1.200"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &aviStream{index: 0, kind: StreamVideo, compression: "XVID", width: tc.w, height: tc.h, scale: 1, rate: 25, length: 25, bytes: 100000}
+			stream := canonicalAVIVideoStream(st, aviMainHeader{microSecPerFrame: 40000}, 120000)
+			report := Report{
+				General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "AVI"}}},
+				Streams: []Stream{stream},
+			}
+			attachCanonicalStore(&report)
+
+			friendly := normalizeText(RenderText([]Report{report}))
+			raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
+			csv := RenderCSV([]Report{report})
+			html := RenderHTML([]Report{report})
+			for name, out := range map[string]string{"friendly": friendly, "raw": raw, "csv": csv, "html": html} {
+				if strings.Contains(out, "Pixel aspect ratio") || strings.Contains(out, "PixelAspectRatio") {
+					t.Errorf("%s exposed PAR row:\n%s", name, out)
+				}
+			}
+			if !strings.Contains(friendly, padRight("Display aspect ratio", textLabelWidth)+": "+tc.wantLabel+"\n") {
+				t.Errorf("friendly missing DAR %q:\n%s", tc.wantLabel, friendly)
+			}
+			if !strings.Contains(raw, padRawTextLabel("DisplayAspectRatio/String", 33)+": "+tc.wantLabel+"\n") {
+				t.Errorf("raw missing DAR %q:\n%s", tc.wantLabel, raw)
+			}
+			jsonOut := RenderJSON([]Report{report})
+			if !strings.Contains(jsonOut, `"PixelAspectRatio":"1.000"`) || !strings.Contains(jsonOut, `"DisplayAspectRatio":"`+tc.wantDAR+`"`) {
+				t.Errorf("JSON missing numeric PAR/DAR:\n%s", jsonOut)
+			}
+			xmlOut := RenderXML([]Report{report})
+			if !strings.Contains(xmlOut, "<PixelAspectRatio>1.000</PixelAspectRatio>") || !strings.Contains(xmlOut, "<DisplayAspectRatio>"+tc.wantDAR+"</DisplayAspectRatio>") {
+				t.Errorf("XML missing numeric PAR/DAR:\n%s", xmlOut)
+			}
+		})
+	}
+
+	// Legacy Report with explicit Video "Pixel aspect ratio" must still hide it in text/raw/CSV/HTML while preserving JSON/XML.
+	legacy := Report{
+		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "AVI"}}},
+		Streams: []Stream{{
+			Kind: StreamVideo,
+			Fields: []Field{
+				{Name: "Format", Value: "MPEG-4 Visual"},
+				{Name: "Width", Value: "640 pixels"},
+				{Name: "Height", Value: "480 pixels"},
+				{Name: "Pixel aspect ratio", Value: "1.000"},
+				{Name: "Display aspect ratio", Value: "1.333"},
+			},
+			JSON: map[string]string{"PixelAspectRatio": "1.000", "DisplayAspectRatio": "1.333"},
+		}},
+	}
+	for name, out := range map[string]string{
+		"friendly": RenderText([]Report{legacy}),
+		"raw":      RenderTextWithOptions([]Report{legacy}, TextRenderOptions{Language: "raw"}),
+		"csv":      RenderCSV([]Report{legacy}),
+		"html":     RenderHTML([]Report{legacy}),
+	} {
+		if strings.Contains(out, "Pixel aspect ratio") || strings.Contains(out, "PixelAspectRatio") {
+			t.Errorf("legacy %s exposed Video PAR:\n%s", name, out)
+		}
+	}
+	if !strings.Contains(RenderJSON([]Report{legacy}), `"PixelAspectRatio":"1.000"`) {
+		t.Fatalf("legacy JSON dropped PixelAspectRatio")
+	}
+}
+
+func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
+	// C000232-like facts: 400x300, 30 FPS, selected bitrate 473683 vs nominal 512000 -> density 0.132 (not 0.142).
+	stream := canonicalOggVideoStream(&oggLogicalStream{
+		serial:         12345,
+		format:         "Theora",
+		width:          400,
+		height:         300,
+		pixelAspectNum: 1,
+		pixelAspectDen: 1,
+		frameRateNum:   30,
+		frameRateDen:   1,
+		derivedBitRate: 473683,
+		nominalBitRate: 512000,
+		payloadBytes:   592104,
+		vendor:         "Xiph.Org libTheora I 20090822 3 2 1",
+	}, 10.0, 300)
+	report := Report{
+		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}, {Name: "Frame rate", Value: "30.000 FPS"}}},
+		Streams: []Stream{stream},
+	}
+	attachCanonicalStore(&report)
+
+	verify := func(label string, r Report) {
+		t.Helper()
+		friendly := normalizeText(RenderText([]Report{r}))
+		_, videoText, ok := strings.Cut(friendly, "\nVideo\n")
+		if !ok {
+			t.Fatalf("%s: missing Video section:\n%s", label, friendly)
+		}
+		for _, want := range []string{
+			padRight("Display aspect ratio", textLabelWidth) + ": 4:3\n",
+			padRight("Frame rate", textLabelWidth) + ": 30.000 FPS\n",
+			padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": 0.132\n",
+		} {
+			if !strings.Contains(videoText, want) {
+				t.Errorf("%s friendly Video missing %q:\n%s", label, want, videoText)
+			}
+		}
+		for _, forbidden := range []string{
+			"PixelAspectRatio", "Pixel aspect ratio",
+			"FrameRate_Num", "FrameRate_Den", "FrameCount",
+			"Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date",
+		} {
+			if strings.Contains(videoText, forbidden) {
+				t.Errorf("%s friendly Video leaked %q:\n%s", label, forbidden, videoText)
+			}
+		}
+		raw := normalizeText(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}))
+		_, rawVideo, _ := strings.Cut(raw, "\nVideo\n")
+		for _, want := range []string{
+			padRawTextLabel("DisplayAspectRatio/String", 33) + ": 4:3\n",
+			padRawTextLabel("FrameRate/String", 33) + ": 30.000 fps\n",
+			padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 0.132\n",
+		} {
+			if !strings.Contains(rawVideo, want) {
+				t.Errorf("%s raw Video missing %q:\n%s", label, want, rawVideo)
+			}
+		}
+		if strings.Contains(rawVideo, "PixelAspectRatio") {
+			t.Errorf("%s raw Video leaked PixelAspectRatio:\n%s", label, rawVideo)
+		}
+		csv := RenderCSV([]Report{r})
+		if !strings.Contains(csv, "Display aspect ratio,4:3\n") || !strings.Contains(csv, "Bits/(Pixel*Frame),0.132\n") {
+			t.Errorf("%s CSV missing DAR or density:\n%s", label, csv)
+		}
+		if strings.Contains(csv, "Pixel aspect ratio") || strings.Contains(csv, "PixelAspectRatio") || strings.Contains(csv, "FrameRate_Num") {
+			t.Errorf("%s CSV leaked hidden field:\n%s", label, csv)
+		}
+		html := RenderHTML([]Report{r})
+		if !strings.Contains(html, "<td>Display aspect ratio</td><td>4:3</td>") || !strings.Contains(html, "<td>Bits/(Pixel*Frame)</td><td>0.132</td>") {
+			t.Errorf("%s HTML missing DAR or density:\n%s", label, html)
+		}
+		if strings.Contains(html, "PixelAspectRatio") || strings.Contains(html, "FrameRate_Num") {
+			t.Errorf("%s HTML leaked hidden field:\n%s", label, html)
+		}
+		jsonOut := RenderJSON([]Report{r})
+		var parsed struct {
+			Media struct {
+				Track []map[string]any `json:"track"`
+			} `json:"media"`
+		}
+		if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil {
+			t.Fatalf("%s invalid JSON: %v", label, err)
+		}
+		vTrack := parsed.Media.Track[1]
+		for k, want := range map[string]string{
+			"BitRate": "473683", "BitRate_Nominal": "512000",
+			"PixelAspectRatio": "1.000", "DisplayAspectRatio": "1.333",
+			"FrameRate": "30.000", "FrameRate_Num": "30", "FrameRate_Den": "1",
+			"FrameCount": "300", "Encoded_Library_Name": "libTheora",
+			"Encoded_Library_Version": "3.2.1", "Encoded_Library_Date": "2009-08-22",
+		} {
+			if got, _ := vTrack[k].(string); got != want {
+				t.Errorf("%s JSON %s = %q, want %q", label, k, got, want)
+			}
+		}
+		for _, absent := range []string{"Sampled_Width", "Sampled_Height"} {
+			if _, ok := vTrack[absent]; ok {
+				t.Errorf("%s JSON unexpectedly synthesized %s", label, absent)
+			}
+		}
+		xmlOut := RenderXML([]Report{r})
+		if !strings.Contains(xmlOut, "<PixelAspectRatio>1.000</PixelAspectRatio>") || !strings.Contains(xmlOut, "<DisplayAspectRatio>1.333</DisplayAspectRatio>") {
+			t.Errorf("%s XML missing structured geometry:\n%s", label, xmlOut)
+		}
+	}
+
+	verify("canonical", report)
+	mutated := report
+	mutated.Streams = append([]Stream(nil), report.Streams...)
+	mutated.Streams[0].Fields = append(append([]Field(nil), report.Streams[0].Fields...), Field{Name: "Title", Value: "Edited"})
+	verify("legacy-rebuild", mutated)
+
+	// Missing prerequisites (including nominal-only bitrate without selected BitRate) must produce no guessed density.
+	for _, tc := range []struct {
+		name string
+		st   oggLogicalStream
+	}{
+		{"nominal_only_no_bitrate", oggLogicalStream{serial: 1, format: "Theora", width: 400, height: 300, frameRateNum: 30, frameRateDen: 1, nominalBitRate: 512000}},
+		{"missing_dimensions", oggLogicalStream{serial: 2, format: "Theora", frameRateNum: 30, frameRateDen: 1, derivedBitRate: 473683}},
+		{"missing_frame_rate", oggLogicalStream{serial: 3, format: "Theora", width: 400, height: 300, derivedBitRate: 473683}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := canonicalOggVideoStream(&tc.st, 0, 0)
+			r := Report{General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}}}, Streams: []Stream{s}}
+			attachCanonicalStore(&r)
+			if strings.Contains(RenderText([]Report{r}), "Bits/(Pixel*Frame)") {
+				t.Fatalf("friendly text invented density for %s", tc.name)
+			}
+			if strings.Contains(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}), "Bits-(Pixel*Frame)") {
+				t.Fatalf("raw text invented density for %s", tc.name)
+			}
+		})
+	}
+
+	// Non-square PAR Theora through public AnalyzeFile: 320x240 with PAR 4:3 -> DAR 1.778 (16:9).
+	packet := make([]byte, 42)
+	packet[0] = 0x80
+	copy(packet[1:7], "theora")
+	// picWidth (24 bits at [14:17]) = 320, picHeight (24 bits at [17:20]) = 240
+	packet[14], packet[15], packet[16] = 0, 1, 0x40
+	packet[17], packet[18], packet[19] = 0, 0, 0xF0
+	binary.BigEndian.PutUint32(packet[22:26], 30)
+	binary.BigEndian.PutUint32(packet[26:30], 1)
+	// aspect num (24 bits at [30:33]) = 4, aspect den (24 bits at [33:36]) = 3
+	packet[32] = 4
+	packet[35] = 3
+	data := buildOggPageForTest(1, 0x02, 0, packet)
+	data = append(data, buildOggPageForTest(1, 0x04, 30, make([]byte, 200))...)
+	path := filepath.Join(t.TempDir(), "theora-nonsquare.ogv")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	analyzed, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(RenderText([]Report{analyzed}), padRight("Display aspect ratio", textLabelWidth)+": 16:9\n") {
+		t.Fatalf("AnalyzeFile non-square Theora missing 16:9 DAR:\n%s", RenderText([]Report{analyzed}))
+	}
+	if !strings.Contains(RenderJSON([]Report{analyzed}), `"PixelAspectRatio":"1.333"`) || !strings.Contains(RenderJSON([]Report{analyzed}), `"DisplayAspectRatio":"1.778"`) {
+		t.Fatalf("AnalyzeFile non-square Theora JSON mismatch:\n%s", RenderJSON([]Report{analyzed}))
+	}
+}
+
+func TestSampledDimensionsRequireStreamParserEvidenceIssue88(t *testing.T) {
+	t.Run("container_only_vp8_omits_sampled_keeps_par_and_framecount", func(t *testing.T) {
+		payload := buildMatroskaElement(mkvIDTrackNumber, encodeMatroskaUint(1))
+		payload = append(payload, buildMatroskaElement(mkvIDTrackUID, encodeMatroskaUint(88))...)
+		payload = append(payload, buildMatroskaElement(mkvIDTrackType, encodeMatroskaUint(1))...)
+		payload = append(payload, buildMatroskaElement(mkvIDCodecID, []byte("V_VP8"))...)
+		payload = append(payload, buildMatroskaElement(mkvIDDefaultDuration, encodeMatroskaUint(40_000_000))...)
+		payload = append(payload, buildMatroskaVideoSettings(1186, 720)...)
+
+		stream, ok := parseMatroskaTrackEntry(payload, 2.0, 3)
+		if !ok {
+			t.Fatal("VP8 TrackEntry did not parse")
+		}
+		report := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "WebM"}}},
+			Streams: []Stream{stream},
+		}
+		attachCanonicalStore(&report)
+
+		check := func(label string, r Report) {
+			t.Helper()
+			jsonOut := RenderJSON([]Report{r})
+			xmlOut := RenderXML([]Report{r})
+			for _, forbidden := range []string{`"Sampled_Width"`, `"Sampled_Height"`, "<Sampled_Width>", "<Sampled_Height>"} {
+				if strings.Contains(jsonOut, forbidden) || strings.Contains(xmlOut, forbidden) {
+					t.Errorf("%s synthesized %s:\nJSON: %s\nXML: %s", label, forbidden, jsonOut, xmlOut)
+				}
+			}
+			for _, want := range []string{`"Width":"1186"`, `"Height":"720"`, `"PixelAspectRatio":"1.000"`, `"FrameCount":"50"`} {
+				if !strings.Contains(jsonOut, want) {
+					t.Errorf("%s lost adjacent fact %s:\n%s", label, want, jsonOut)
+				}
+			}
+		}
+		check("canonical", report)
+		mutated := report
+		mutated.Streams = append([]Stream(nil), report.Streams...)
+		mutated.Streams[0].Fields = append(append([]Field(nil), report.Streams[0].Fields...), Field{Name: "Title", Value: "Edited"})
+		check("legacy-rebuild", mutated)
+
+		// A caller's timing edit invalidates the derived count but not an explicit one.
+		for _, tc := range []struct {
+			name string
+			edit func(*Stream)
+			want string
+		}{
+			{"duration_row", func(s *Stream) { s.Fields = setFieldValue(s.Fields, "Duration", "4 s 0 ms") }, `"FrameCount":"100"`},
+			{"duration_map", func(s *Stream) { s.JSON["Duration"] = "4.000" }, `"FrameCount":"100"`},
+			{"frame_rate_map", func(s *Stream) { s.JSON["FrameRate"] = "30.000" }, "\"FrameRate\":\"30.000\",\n\"FrameCount\":\"60\""},
+			{"explicit_count", func(s *Stream) {
+				s.Fields = setFieldValue(s.Fields, "Duration", "4 s 0 ms")
+				s.JSON["FrameCount"] = "99"
+			}, `"FrameCount":"99"`},
+		} {
+			edited := report
+			edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+			tc.edit(&edited.Streams[0])
+			if jsonOut := RenderJSON([]Report{edited}); !strings.Contains(jsonOut, tc.want) {
+				t.Errorf("%s lost %s:\n%s", tc.name, tc.want, jsonOut)
+			}
+		}
+	})
+
+	t.Run("declared_avc_hevc_without_parsed_sps_omits_sampled", func(t *testing.T) {
+		for _, codecID := range []string{"V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"} {
+			payload := buildMatroskaElement(mkvIDTrackNumber, encodeMatroskaUint(1))
+			payload = append(payload, buildMatroskaElement(mkvIDTrackType, encodeMatroskaUint(1))...)
+			payload = append(payload, buildMatroskaElement(mkvIDCodecID, []byte(codecID))...)
+			payload = append(payload, buildMatroskaElement(mkvIDCodecPrivate, []byte{0x01, 0x02})...) // invalid/truncated
+			payload = append(payload, buildMatroskaVideoSettings(1280, 720)...)
+			stream, ok := parseMatroskaTrackEntry(payload, 1.0, 3)
+			if !ok {
+				t.Fatalf("%s did not parse", codecID)
+			}
+			report := Report{
+				General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}},
+				Streams: []Stream{stream},
+			}
+			attachCanonicalStore(&report)
+			jsonOut := RenderJSON([]Report{report})
+			if strings.Contains(jsonOut, `"Sampled_Width"`) || strings.Contains(jsonOut, `"Sampled_Height"`) {
+				t.Errorf("%s without valid SPS synthesized Sampled:\n%s", codecID, jsonOut)
+			}
+		}
+	})
+
+	t.Run("inband_hevc_sps_and_pure_ifo_vs_mpeg_stream", func(t *testing.T) {
+		// hvcC declares the NAL length size but carries no SPS, so only the cluster SPS establishes Sampled.
+		private := buildHVCCRecord(nil, nil)
+		settings := buildMatroskaVideoSettings(320, 240)
+		if v := analyzeMatroskaGeometryForTest(t, "V_MPEGH/ISO/HEVC", private, settings, nil); v.JSON["Sampled_Width"] != "" || v.JSON["Sampled_Height"] != "" {
+			t.Fatalf("Sampled %sx%s set without an SPS", v.JSON["Sampled_Width"], v.JSON["Sampled_Height"])
+		}
+		if v := analyzeMatroskaGeometryForTest(t, "V_MPEGH/ISO/HEVC", private, settings, hevcSPS8bit); v.JSON["Sampled_Width"] != "320" || v.JSON["Sampled_Height"] != "240" {
+			t.Fatalf("in-band HEVC Sampled = %sx%s, want 320x240", v.JSON["Sampled_Width"], v.JSON["Sampled_Height"])
+		}
+
+		// Pure DVD IFO has no codec stream parser -> omits Sampled_Width/Sampled_Height.
+		ifoStream := buildCanonicalDVDVideoStream(nil, &dvdStructuredFacts{}, dvdVideoAttrs{Width: 720, Height: 480, AspectRatio: "16:9", FrameRate: 29.97}, 10.0)
+		ifoReport := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "DVD Video"}}},
+			Streams: []Stream{ifoStream},
+		}
+		attachCanonicalStore(&ifoReport)
+		if jsonOut := RenderJSON([]Report{ifoReport}); strings.Contains(jsonOut, `"Sampled_Width"`) || strings.Contains(jsonOut, `"Sampled_Height"`) {
+			t.Fatalf("pure DVD IFO synthesized Sampled:\n%s", jsonOut)
+		}
+	})
+
+	t.Run("legacy_report_preserves_explicit_sampled_and_omits_when_absent", func(t *testing.T) {
+		absent := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}},
+			Streams: []Stream{{
+				Kind: StreamVideo,
+				Fields: []Field{
+					{Name: "Format", Value: "VP8"},
+					{Name: "Width", Value: "640 pixels"},
+					{Name: "Height", Value: "480 pixels"},
+					{Name: "Display aspect ratio", Value: "4:3"},
+					{Name: "Duration", Value: "2 s 0 ms"},
+					{Name: "Frame rate", Value: "25.000 FPS"},
+				},
+			}},
+		}
+		jsonAbsent := RenderJSON([]Report{absent})
+		if strings.Contains(jsonAbsent, `"Sampled_Width"`) || strings.Contains(jsonAbsent, `"Sampled_Height"`) {
+			t.Fatalf("legacy absent synthesized Sampled:\n%s", jsonAbsent)
+		}
+		if !strings.Contains(jsonAbsent, `"PixelAspectRatio":"1.000"`) || !strings.Contains(jsonAbsent, `"FrameCount":"50"`) {
+			t.Fatalf("legacy absent dropped PAR or FrameCount:\n%s", jsonAbsent)
+		}
+
+		explicit := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "MPEG-4"}}},
+			Streams: []Stream{{
+				Kind: StreamVideo,
+				Fields: []Field{
+					{Name: "Format", Value: "AVC"},
+					{Name: "Width", Value: "864 pixels"},
+					{Name: "Height", Value: "470 pixels"},
+				},
+				JSON: map[string]string{"Sampled_Width": "854", "Sampled_Height": "480"},
+			}},
+		}
+		jsonExplicit := RenderJSON([]Report{explicit})
+		if !strings.Contains(jsonExplicit, `"Sampled_Width":"854"`) || !strings.Contains(jsonExplicit, `"Sampled_Height":"480"`) {
+			t.Fatalf("legacy explicit Sampled overwritten:\n%s", jsonExplicit)
+		}
+	})
+}
+
+func TestMatroskaVideoGeometryCanonicalMergeIssue84(t *testing.T) {
+	t.Run("uncropped_720x480_sar_40_33_container_2_1", func(t *testing.T) {
+		stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 720, pixelHeight: 480,
+				displayWidth: 960, displayHeight: 480, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+			sps: h264SPSInfo{
+				Width: 720, Height: 480, CodedWidth: 720, CodedHeight: 480,
+				HasSAR: true, SARWidth: 40, SARHeight: 33,
+			},
+		})}
+		report := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}},
+			Streams: []Stream{stream},
+		}
+		attachCanonicalStore(&report)
+		for key, want := range map[fieldName]string{
+			"PixelAspectRatio":            "1.333",
+			"PixelAspectRatio_Original":   "1.212",
+			"DisplayAspectRatio":          "2.000",
+			"DisplayAspectRatio_Original": "1.818",
+		} {
+			if got, ok := canonicalSeedValue(stream, key); !ok || got != want {
+				t.Errorf("%s = %q (%v), want %q", key, got, ok, want)
+			}
+		}
+		friendly := normalizeText(RenderText([]Report{report}))
+		assertRowOrder(t, friendly,
+			padRight("Display aspect ratio", textLabelWidth)+": 2.000\n",
+			padRight("Original display aspect ratio", textLabelWidth)+": 16:9\n",
+		)
+	})
+
+	t.Run("C629648_small_deliberate_diff_same_display_name", func(t *testing.T) {
+		stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 1024, pixelHeight: 466,
+				displayWidth: 1023, displayHeight: 466, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+			sps: h264SPSInfo{Width: 1024, Height: 466, CodedWidth: 1024, CodedHeight: 480},
+		})}
+		report := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}},
+			Streams: []Stream{stream},
+		}
+		attachCanonicalStore(&report)
+		for key, want := range map[fieldName]string{
+			"PixelAspectRatio":            "0.999",
+			"PixelAspectRatio_Original":   "1.000",
+			"DisplayAspectRatio":          "2.195",
+			"DisplayAspectRatio_Original": "2.197",
+		} {
+			if got, ok := canonicalSeedValue(stream, key); !ok || got != want {
+				t.Errorf("%s = %q (%v), want %q", key, got, ok, want)
+			}
+		}
+		friendly := normalizeText(RenderText([]Report{report}))
+		assertRowOrder(t, friendly,
+			padRight("Display aspect ratio", textLabelWidth)+": 2.2:1\n",
+			padRight("Original display aspect ratio", textLabelWidth)+": 2.2:1\n",
+		)
+	})
+
+	t.Run("C634118_square_container_demotes_codec_sar_to_original", func(t *testing.T) {
+		stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 3840, pixelHeight: 2080,
+				displayWidth: 3840, displayHeight: 2080, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+			sps: h264SPSInfo{
+				Width: 3840, Height: 2080, CodedWidth: 3840, CodedHeight: 2080,
+				HasSAR: true, SARWidth: 40, SARHeight: 33,
+			},
+		})}
+		for key, want := range map[fieldName]string{
+			"PixelAspectRatio":            "1.000",
+			"PixelAspectRatio_Original":   "1.212",
+			"DisplayAspectRatio":          "1.846",
+			"DisplayAspectRatio_Original": "2.238",
+		} {
+			if got, ok := canonicalSeedValue(stream, key); !ok || got != want {
+				t.Errorf("%s = %q (%v), want %q", key, got, ok, want)
+			}
+		}
+	})
+
+	t.Run("equal_at_three_decimals_creates_no_original", func(t *testing.T) {
+		stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 1280, pixelHeight: 720,
+				displayWidth: 1280, displayHeight: 720, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+			sps: h264SPSInfo{
+				Width: 1280, Height: 720, CodedWidth: 1280, CodedHeight: 720,
+				HasSAR: true, SARWidth: 10000, SARHeight: 9999, // rounds to 1.000 / 1.778
+			},
+		})}
+		if got, _ := canonicalSeedValue(stream, "DisplayAspectRatio"); got != "1.778" {
+			t.Errorf("DAR = %q, want 1.778", got)
+		}
+		for _, absent := range []fieldName{"PixelAspectRatio_Original", "DisplayAspectRatio_Original"} {
+			if got, ok := canonicalSeedValue(stream, absent); ok {
+				t.Errorf("unexpected %s = %q", absent, got)
+			}
+		}
+	})
+
+	t.Run("display_units_crop_defaults_and_bounds", func(t *testing.T) {
+		// Unit 0 with one omitted axis defaults to cropped pixel dimension.
+		sOneAxis := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 1920, pixelHeight: 1080,
+				cropTop: 140, cropBottom: 140, // cropped height = 800
+				displayWidth: 1920, hasDisplayWidth: true, displayUnit: 0,
+			},
+			sps: h264SPSInfo{Width: 1920, Height: 1080, CodedWidth: 1920, CodedHeight: 1088},
+		})}
+		if got, _ := canonicalSeedValue(sOneAxis, "DisplayAspectRatio"); got != "2.400" {
+			t.Errorf("unit 0 cropped default DAR = %q, want 2.400", got)
+		}
+		if got, _ := canonicalSeedValue(sOneAxis, "DisplayAspectRatio_Original"); got != "1.778" {
+			t.Errorf("unit 0 cropped default Original DAR = %q, want 1.778", got)
+		}
+
+		// Unit 3 (DAR) supplies ratio only, does not alter encoded Width/Height.
+		sUnit3 := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 720, pixelHeight: 480,
+				displayWidth: 2, displayHeight: 1, hasDisplayWidth: true, hasDisplayHeight: true, displayUnit: 3,
+			},
+			sps: h264SPSInfo{Width: 720, Height: 480, CodedWidth: 720, CodedHeight: 480, HasSAR: true, SARWidth: 40, SARHeight: 33},
+		})}
+		if got, _ := canonicalSeedValue(sUnit3, "Width"); got != "720" {
+			t.Errorf("unit 3 Width = %q, want 720", got)
+		}
+		if got, _ := canonicalSeedValue(sUnit3, "DisplayAspectRatio"); got != "2.000" {
+			t.Errorf("unit 3 DAR = %q, want 2.000", got)
+		}
+
+		// Unit 3 with missing height has no default -> falls back to codec SAR, no Original.
+		sUnit3Missing := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 720, pixelHeight: 480,
+				displayWidth: 16, hasDisplayWidth: true, displayUnit: 3,
+			},
+			sps: h264SPSInfo{Width: 720, Height: 480, CodedWidth: 720, CodedHeight: 480, HasSAR: true, SARWidth: 40, SARHeight: 33},
+		})}
+		if got, _ := canonicalSeedValue(sUnit3Missing, "DisplayAspectRatio"); got != "1.818" {
+			t.Errorf("unit 3 missing axis DAR = %q, want 1.818", got)
+		}
+		if got, ok := canonicalSeedValue(sUnit3Missing, "DisplayAspectRatio_Original"); ok {
+			t.Errorf("unit 3 missing axis created Original %q", got)
+		}
+
+		// Unknown DisplayUnit, explicit zero, invalid/overflow crop, and huge display dimensions must not crash or invent bad geometry.
+		sInvalid := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 720, pixelHeight: 480,
+				cropLeft: ^uint64(0), cropRight: 10,
+				displayWidth: 0, hasDisplayWidth: true, displayUnit: 0,
+			},
+			sps: h264SPSInfo{Width: 720, Height: 480, CodedWidth: 720, CodedHeight: 480, HasSAR: true, SARWidth: 40, SARHeight: 33},
+		})}
+		if got, _ := canonicalSeedValue(sInvalid, "DisplayAspectRatio"); got != "1.818" {
+			t.Errorf("invalid explicit zero DAR = %q, want codec 1.818", got)
+		}
+
+		// Narrow 16:9 container snapping: 853/480 = 1.777083... -> snaps to 16/9 -> DAR 1.778, PAR 1.185.
+		sSnap := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "AVC", codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 720, pixelHeight: 480,
+				displayWidth: 853, displayHeight: 480, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+		})}
+		if got, _ := canonicalSeedValue(sSnap, "DisplayAspectRatio"); got != "1.778" {
+			t.Errorf("snapped 853x480 DAR = %q, want 1.778", got)
+		}
+		if got, _ := canonicalSeedValue(sSnap, "PixelAspectRatio"); got != "1.185" {
+			t.Errorf("snapped 853x480 PAR = %q, want 1.185", got)
+		}
+	})
+}
+
+// analyzeMatroskaGeometryForTest analyzes a one-track file and returns its
+// published video stream. Each NAL is length-prefixed in one SimpleBlock.
+func analyzeMatroskaGeometryForTest(t *testing.T, codecID string, private, video []byte, nals ...[]byte) Stream {
+	t.Helper()
+	blockLen := 0
+	for _, nal := range nals {
+		blockLen += 4 + len(nal)
+	}
+	block := make([]byte, 0, blockLen)
+	for _, nal := range nals {
+		block = append(block, lengthPrefixAVCNAL(nal)...)
+	}
+	return analyzeMatroskaGeometryBlock(t, codecID, private, video, block)
+}
+
+func analyzeMatroskaGeometryBlock(t *testing.T, codecID string, private, video, block []byte) Stream {
+	t.Helper()
+	track := buildMatroskaElement(mkvIDTrackNumber, encodeMatroskaUint(1))
+	track = append(track, buildMatroskaElement(mkvIDTrackType, encodeMatroskaUint(1))...)
+	track = append(track, buildMatroskaElement(mkvIDCodecID, []byte(codecID))...)
+	if len(private) > 0 {
+		track = append(track, buildMatroskaElement(mkvIDCodecPrivate, private)...)
+	}
+	track = append(track, video...)
+	segment := append(buildMatroskaInfo(), buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, track))...)
+	segment = append(segment, mkvClusterWithSimpleBlock(mkvBlockNoLace(block))...)
+	path := filepath.Join(t.TempDir(), "geometry.mkv")
+	header := buildMatroskaElement(mkvIDEBML, buildMatroskaElement(mkvIDDocType, []byte("matroska")))
+	if err := os.WriteFile(path, append(header, buildMatroskaElement(mkvIDSegment, segment)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Streams) != 1 {
+		t.Fatalf("got %d streams, want 1", len(report.Streams))
+	}
+	return report.Streams[0]
+}
+
+func TestMatroskaGeometryThroughPublication(t *testing.T) {
+	const avc, hevc = "V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"
+	display := func(width, height, displayWidth, displayHeight uint64) []byte {
+		video := buildMatroskaElement(mkvIDPixelWidth, encodeMatroskaUint(width))
+		video = append(video, buildMatroskaElement(mkvIDPixelHeight, encodeMatroskaUint(height))...)
+		video = append(video, buildMatroskaElement(mkvIDDisplayWidth, encodeMatroskaUint(displayWidth))...)
+		video = append(video, buildMatroskaElement(mkvIDDisplayHeight, encodeMatroskaUint(displayHeight))...)
+		return buildMatroskaElement(mkvIDTrackVideo, video)
+	}
+	hevcSPS := func(width, height, sarIDC uint64) []byte {
+		return buildHEVCSPS(hevcSPSOpts{picWidth: width, picHeight: height, vui: true, sarIDC: sarIDC, chromaLoc: -1})
+	}
+	avcSPS := func(width, height, cropRight, cropBottom uint64) []byte {
+		return buildH264SPSForGeometryTest(width, height, true, 0, cropRight, 0, cropBottom, 1, 0, 0)
+	}
+	timedSD := buildMatroskaVideoSettings(720, 480)
+	timedSD = append(timedSD, buildMatroskaElement(mkvIDBitRate, encodeMatroskaUint(1_000_000))...)
+	timedSD = append(timedSD, buildMatroskaElement(mkvIDDefaultDuration, encodeMatroskaUint(40_000_000))...)
+	croppedSD := buildHEVCSPS(hevcSPSOpts{picWidth: 720, picHeight: 576, confWin: true, confBottom: 48, chromaLoc: -1})
+	hevcSPSWithFormat := func(width, height, videoFormat uint64) []byte {
+		return buildHEVCSPS(hevcSPSOpts{
+			picWidth: width, picHeight: height, vui: true, sarIDC: 1,
+			videoSignalType: true, hasVideoFormat: true, videoFormat: videoFormat, chromaLoc: -1,
+		})
+	}
+	// registered ATSC user data carrying active_format 8
+	afd8 := []byte{0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, 'D', 'T', 'G', '1', 0x41, 0xF8, 0x80}
+
+	for _, tc := range []struct {
+		name     string
+		codecID  string
+		private  []byte
+		video    []byte
+		nals     [][]byte
+		want     map[string]string
+		wantText map[string]string
+	}{
+		{"inband_hevc_sps_preserves_container_ratio", hevc, buildHVCCRecord(nil, nil), display(720, 480, 960, 480), [][]byte{hevcSPS(720, 480, 5)}, map[string]string{
+			"Sampled_Width": "720", "Sampled_Height": "480",
+			"PixelAspectRatio": "1.333", "PixelAspectRatio_Original": "1.212", "DisplayAspectRatio": "2.000", "DisplayAspectRatio_Original": "1.818",
+		}, nil},
+		{"inband_hevc_sps_replaces_coded_size", hevc, buildHVCCRecord(hevcSPS(1280, 720, 1), nil), buildMatroskaVideoSettings(1280, 720), [][]byte{hevcSPS(1920, 1080, 1)}, map[string]string{
+			"Width": "1920", "Height": "1080", "Sampled_Width": "1920", "Sampled_Height": "1080", "Stored_Width": "", "Stored_Height": "",
+		}, nil},
+		{"cropped_private_and_inband", hevc, buildHVCCRecord(croppedSD, nil), timedSD, [][]byte{croppedSD}, map[string]string{
+			"Height": "480", "Stored_Height": "576",
+		}, map[string]string{"Bits/(Pixel*Frame)": "0.116"}},
+		{"cropped_inband_only", hevc, buildHVCCRecord(hevcSPS(720, 480, 1), nil), timedSD, [][]byte{croppedSD}, map[string]string{
+			"Height": "480", "Stored_Height": "576",
+		}, map[string]string{"Bits/(Pixel*Frame)": "0.116"}},
+		{"inband_hevc_sd_ntsc_to_pal_refreshes_standard_and_density", hevc, buildHVCCRecord(hevcSPS(720, 480, 1), nil), timedSD, [][]byte{hevcSPS(720, 576, 1)}, map[string]string{
+			"Width": "720", "Height": "576", "Standard": "PAL",
+		}, map[string]string{
+			"Standard": "PAL", "Bits/(Pixel*Frame)": "0.096",
+		}},
+		{"inband_hevc_sd_to_hd_clears_inferred_standard_and_refreshes_density", hevc, buildHVCCRecord(hevcSPS(720, 480, 1), nil), timedSD, [][]byte{hevcSPS(1920, 1080, 1)}, map[string]string{
+			"Width": "1920", "Height": "1080", "Standard": "",
+		}, map[string]string{
+			"Standard": "", "Bits/(Pixel*Frame)": "0.019",
+		}},
+		{"inband_hevc_preserves_explicit_hvcc_standard", hevc, buildHVCCRecord(hevcSPSWithFormat(720, 480, 0), nil), timedSD, [][]byte{hevcSPS(720, 576, 1)}, map[string]string{
+			"Width": "720", "Height": "576", "Standard": "Component",
+		}, map[string]string{
+			"Standard": "Component", "Bits/(Pixel*Frame)": "0.096",
+		}},
+		{"inband_hevc_explicit_sps_standard_supersedes_inferred", hevc, buildHVCCRecord(hevcSPS(720, 480, 1), nil), timedSD, [][]byte{hevcSPSWithFormat(720, 576, 0)}, map[string]string{
+			"Width": "720", "Height": "576", "Standard": "Component",
+		}, map[string]string{
+			"Standard": "Component", "Bits/(Pixel*Frame)": "0.096",
+		}},
+		{"inband_avc_sps_replaces_coded_size", avc, buildAVCCRecordForTest(avcSPS(1280, 720, 0, 0)), buildMatroskaVideoSettings(1280, 720), [][]byte{avcSPS(1920, 1088, 0, 4), {0x68, 0xE8, 0x43, 0x82, 0xB2, 0xC8, 0xB0}, {0x65, 0x88, 0x80}}, map[string]string{
+			"Width": "1920", "Height": "1080", "Sampled_Width": "1920", "Sampled_Height": "1080", "Stored_Width": "", "Stored_Height": "1088",
+		}, nil},
+		{"inband_hevc_square_sar_clears_original", hevc, buildHVCCRecord(hevcSPS(720, 480, 5), nil), display(720, 480, 720, 480), [][]byte{hevcSPS(720, 480, 1)}, map[string]string{
+			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.500", "DisplayAspectRatio_Original": "",
+		}, nil},
+		{"x265_sar_setting_keeps_container_ratio", hevc, buildHVCCRecord(hevcSPS(720, 480, 1), hevcUserDataSEINAL("x265 (build 1) - 9.9 - H.265/HEVC codec - c - u - options: wpp sar=1 me=0")), display(720, 480, 960, 480), nil, map[string]string{
+			"Encoded_Library_Settings": "wpp / sar=1 / me=0",
+			"PixelAspectRatio":         "1.333", "PixelAspectRatio_Original": "1.000", "DisplayAspectRatio": "2.000", "DisplayAspectRatio_Original": "1.500",
+		}, nil},
+		{"afd8_keeps_container_ratio", avc, buildAVCCRecordForTest(avcSPS(1888, 800, 4, 0)), display(1880, 800, 16, 9), [][]byte{afd8}, map[string]string{
+			"ActiveFormatDescription": "8",
+			"PixelAspectRatio":        "0.757", "PixelAspectRatio_Original": "1.000", "DisplayAspectRatio": "1.778", "DisplayAspectRatio_Original": "2.350",
+		}, nil},
+		{"afd8_keeps_codec_ratio", avc, buildAVCCRecordForTest(avcSPS(1920, 816, 0, 0)), buildMatroskaVideoSettings(1920, 816), [][]byte{afd8}, map[string]string{
+			"ActiveFormatDescription": "8", "PixelAspectRatio": "1.000", "DisplayAspectRatio": "2.353", "DisplayAspectRatio_Original": "",
+		}, nil},
+		// Official v23.04 renders the container's float32 quotient and the codec's float64 one.
+		{"half_step_container_2_0075", "V_VP8", nil, buildMatroskaVideoSettings(1606, 800), nil, map[string]string{"DisplayAspectRatio": "2.007"}, nil},
+		{"half_step_container_1_9875", "V_VP8", nil, buildMatroskaVideoSettings(1590, 800), nil, map[string]string{"DisplayAspectRatio": "1.987"}, nil},
+		{"half_step_container_tie_1_3125", "V_VP8", nil, buildMatroskaVideoSettings(1050, 800), nil, map[string]string{"DisplayAspectRatio": "1.312"}, nil},
+		{"half_step_declared_container_conflict", avc, buildAVCCRecordForTest(avcSPS(1600, 800, 5, 0)), display(1590, 800, 1590, 800), nil, map[string]string{
+			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.987", "DisplayAspectRatio_Original": "1.988",
+		}, nil},
+		{"hevc_without_sar_has_no_codec_ratio", hevc, buildHVCCRecord(buildHEVCSPS(hevcSPSOpts{picWidth: 1600, picHeight: 800, confWin: true, confRight: 5, chromaLoc: -1}), nil), display(1590, 800, 1600, 800), nil, map[string]string{
+			"Sampled_Width": "1590", "PixelAspectRatio": "1.006", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "2.000", "DisplayAspectRatio_Original": "",
+		}, nil},
+		{"half_step_codec_1_9875", avc, buildAVCCRecordForTest(avcSPS(1600, 800, 5, 0)), buildMatroskaVideoSettings(1590, 800), nil, map[string]string{
+			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.988", "DisplayAspectRatio_Original": "",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := analyzeMatroskaGeometryForTest(t, tc.codecID, tc.private, tc.video, tc.nals...)
+			for key, want := range tc.want {
+				if got := stream.JSON[key]; got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+			for label, want := range tc.wantText {
+				if got := findField(stream.Fields, label); got != want {
+					t.Errorf("text %s = %q, want %q", label, got, want)
+				}
+			}
+		})
+	}
+}
+
+func buildH264SPSForGeometryTest(codedW, codedH uint64, frameMbsOnly bool, cropL, cropR, cropT, cropB uint64, sarIDC, sarW, sarH uint64) []byte {
+	w := &hevcBitBuf{}
+	w.put(100, 8) // High profile
+	w.put(0, 8)   // constraint flags
+	w.put(31, 8)  // level 3.1
+	w.ue(0)       // sps_id
+	w.ue(1)       // chroma_format_idc = 1 (4:2:0)
+	w.ue(0)       // bit_depth_luma_minus8
+	w.ue(0)       // bit_depth_chroma_minus8
+	w.put(0, 1)   // qpprime_y_zero_transform_bypass_flag
+	w.put(0, 1)   // seq_scaling_matrix_present_flag
+	w.ue(0)       // log2_max_frame_num_minus4
+	w.ue(0)       // pic_order_cnt_type
+	w.ue(0)       // log2_max_pic_order_cnt_lsb_minus4
+	w.ue(1)       // max_num_ref_frames
+	w.put(0, 1)   // gaps_in_frame_num_value_allowed_flag
+	w.ue(codedW/16 - 1)
+	if frameMbsOnly {
+		w.ue(codedH/16 - 1)
+		w.put(1, 1) // frame_mbs_only_flag = 1
+	} else {
+		w.ue(codedH/32 - 1)
+		w.put(0, 1) // frame_mbs_only_flag = 0
+		w.put(0, 1) // mb_adaptive_frame_field_flag = 0
+	}
+	w.put(1, 1) // direct_8x8_inference_flag
+	if cropL > 0 || cropR > 0 || cropT > 0 || cropB > 0 {
+		w.put(1, 1)
+		w.ue(cropL)
+		w.ue(cropR)
+		w.ue(cropT)
+		w.ue(cropB)
+	} else {
+		w.put(0, 1)
+	}
+	if sarIDC > 0 {
+		w.put(1, 1) // vui_parameters_present_flag
+		w.put(1, 1) // aspect_ratio_info_present_flag
+		w.put(sarIDC, 8)
+		if sarIDC == 255 {
+			w.put(sarW, 16)
+			w.put(sarH, 16)
+		}
+		w.put(0, 1) // overscan
+		w.put(0, 1) // video_signal_type
+		w.put(0, 1) // chroma_loc
+		w.put(0, 1) // timing_info
+	} else {
+		w.put(0, 1)
+	}
+	w.put(1, 1) // rbsp trailing bit
+	return append([]byte{0x67}, emulationEncode(w.bytes())...)
+}
+
+func buildAVCCRecordForTest(sps []byte) []byte {
+	out := make([]byte, 0, 9+len(sps))
+	out = append(out, 1, 0x64, 0, 0x1F, 0xFF, 0xE1, byte(len(sps)>>8), byte(len(sps)))
+	out = append(out, sps...)
+	out = append(out, 0) // numOfPictureParameterSets
+	return out
+}
+
+type mp4GeometryTrackSpec struct {
+	id         uint32
+	tkhdVer    byte
+	omitTkhd   bool
+	truncTkhd  bool
+	mdiaFirst  bool
+	matrix     [9]int32 // signed 16.16 (or 2.30 for u,v,w)
+	tkhdW      uint32   // 16.16 fixed point
+	tkhdH      uint32   // 16.16 fixed point
+	sampleType string   // "avc1" or "hvc1"
+	stsdW      uint16
+	stsdH      uint16
+	codecBox   string // "avcC" or "hvcC"
+	codecData  []byte
+	paspBoxes  [][2]uint32 // each entry emits a pasp box (truncated if [0]==0xFFFFFFFF && [1]==0xFFFFFFFF)
+	elst       []mp4EditEntry
+}
+
+func identityMP4Matrix() [9]int32 {
+	return [9]int32{1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30}
+}
+
+func buildMP4GeometryFileForTest(t *testing.T, tracks []mp4GeometryTrackSpec) string {
+	t.Helper()
+	var buf bytes.Buffer
+	writeMP4Box(&buf, "ftyp", []byte("isom\x00\x00\x02\x00isommp41"))
+
+	var moov bytes.Buffer
+	mvhd := make([]byte, 100)
+	binary.BigEndian.PutUint32(mvhd[12:16], 1000) // timescale
+	binary.BigEndian.PutUint32(mvhd[16:20], 1000) // duration
+	writeMP4Box(&moov, "mvhd", mvhd)
+
+	for _, tr := range tracks {
+		var tkhdBuf bytes.Buffer
+		if !tr.omitTkhd {
+			var tkhd []byte
+			if tr.tkhdVer == 1 {
+				tkhd = make([]byte, 96)
+				tkhd[0] = 1
+				tkhd[3] = 3
+				binary.BigEndian.PutUint32(tkhd[20:24], tr.id)
+				binary.BigEndian.PutUint64(tkhd[28:36], 1000)
+				for i, v := range tr.matrix {
+					binary.BigEndian.PutUint32(tkhd[52+i*4:56+i*4], uint32(v))
+				}
+				binary.BigEndian.PutUint32(tkhd[88:92], tr.tkhdW)
+				binary.BigEndian.PutUint32(tkhd[92:96], tr.tkhdH)
+				if tr.truncTkhd {
+					tkhd = tkhd[:48]
+				}
+			} else {
+				tkhd = make([]byte, 84)
+				tkhd[3] = 3
+				binary.BigEndian.PutUint32(tkhd[12:16], tr.id)
+				binary.BigEndian.PutUint32(tkhd[20:24], 1000)
+				for i, v := range tr.matrix {
+					binary.BigEndian.PutUint32(tkhd[40+i*4:44+i*4], uint32(v))
+				}
+				binary.BigEndian.PutUint32(tkhd[76:80], tr.tkhdW)
+				binary.BigEndian.PutUint32(tkhd[80:84], tr.tkhdH)
+				if tr.truncTkhd {
+					tkhd = tkhd[:36]
+				}
+			}
+			writeMP4Box(&tkhdBuf, "tkhd", tkhd)
+		}
+
+		var mdia bytes.Buffer
+		mdhd := make([]byte, 24)
+		binary.BigEndian.PutUint32(mdhd[12:16], 1000)
+		binary.BigEndian.PutUint32(mdhd[16:20], 1000)
+		writeMP4Box(&mdia, "mdhd", mdhd)
+		hdlr := make([]byte, 25)
+		copy(hdlr[8:12], "vide")
+		writeMP4Box(&mdia, "hdlr", hdlr)
+
+		var minf, stbl bytes.Buffer
+		var children bytes.Buffer
+		if tr.codecBox != "" && len(tr.codecData) > 0 {
+			writeMP4Box(&children, tr.codecBox, tr.codecData)
+		}
+		for _, p := range tr.paspBoxes {
+			if p[0] == 0xFFFFFFFF && p[1] == 0xFFFFFFFF {
+				writeMP4Box(&children, "pasp", []byte{0, 0, 0, 1}) // truncated
+			} else {
+				pasp := make([]byte, 8)
+				binary.BigEndian.PutUint32(pasp[0:4], p[0])
+				binary.BigEndian.PutUint32(pasp[4:8], p[1])
+				writeMP4Box(&children, "pasp", pasp)
+			}
+		}
+		childBytes := children.Bytes()
+		sampleEntry := make([]byte, 78, 78+len(childBytes)) // VisualSampleEntry fields after the box header
+		binary.BigEndian.PutUint16(sampleEntry[24:26], tr.stsdW)
+		binary.BigEndian.PutUint16(sampleEntry[26:28], tr.stsdH)
+		var entryBox bytes.Buffer
+		writeMP4Box(&entryBox, tr.sampleType, append(sampleEntry, childBytes...))
+		entryBytes := entryBox.Bytes()
+		stsd := make([]byte, 8, 8+len(entryBytes))
+		binary.BigEndian.PutUint32(stsd[4:8], 1)
+		writeMP4Box(&stbl, "stsd", append(stsd, entryBytes...))
+		stts := make([]byte, 16)
+		binary.BigEndian.PutUint32(stts[4:8], 1)
+		binary.BigEndian.PutUint32(stts[8:12], 25)
+		binary.BigEndian.PutUint32(stts[12:16], 40)
+		writeMP4Box(&stbl, "stts", stts)
+		stsz := make([]byte, 12)
+		binary.BigEndian.PutUint32(stsz[4:8], 100)
+		binary.BigEndian.PutUint32(stsz[8:12], 25)
+		writeMP4Box(&stbl, "stsz", stsz)
+		writeMP4Box(&minf, "stbl", stbl.Bytes())
+		writeMP4Box(&mdia, "minf", minf.Bytes())
+
+		var trak bytes.Buffer
+		if tr.mdiaFirst {
+			writeMP4Box(&trak, "mdia", mdia.Bytes())
+			trak.Write(tkhdBuf.Bytes())
+		} else {
+			trak.Write(tkhdBuf.Bytes())
+			writeMP4Box(&trak, "mdia", mdia.Bytes())
+		}
+		if len(tr.elst) > 0 {
+			var edts bytes.Buffer
+			writeMP4Box(&edts, "elst", buildMP4ElstPayload(0, tr.elst))
+			writeMP4Box(&trak, "edts", edts.Bytes())
+		}
+		writeMP4Box(&moov, "trak", trak.Bytes())
+	}
+	writeMP4Box(&buf, "moov", moov.Bytes())
+
+	path := filepath.Join(t.TempDir(), "geometry.mp4")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestMP4AspectRatioPrecedenceAndPrecisionIssue85(t *testing.T) {
+	sps4033 := buildH264SPSForGeometryTest(720, 480, true, 0, 0, 0, 0, 5, 0, 0) // SAR 40:33
+	avc4033 := buildAVCCRecordForTest(sps4033)
+
+	// Three 720x480 AVC SAR 40:33 conflict controls with conflicting tkhd 640x480.
+	controls := []struct {
+		name      string
+		pasp      [][2]uint32
+		tkhdW     uint32
+		wantPAR   string
+		wantDAR   string
+		wantOPAR  string
+		wantODAR  string
+		wantText  string
+		wantOText string
+	}{
+		{"pasp_40_33_matches_codec_no_original", [][2]uint32{{40, 33}}, 640 << 16, "1.212", "1.818", "", "", "16:9", ""},
+		{"pasp_1_1_overrides_tkhd_and_demotes_codec", [][2]uint32{{1, 1}}, 640 << 16, "1.000", "1.500", "1.212", "1.818", "3:2", "16:9"},
+		{"no_pasp_uses_tkhd_640x480_demotes_codec", nil, 640 << 16, "0.889", "1.333", "1.212", "1.818", "4:3", "16:9"},
+		{"no_pasp_matching_tkhd_720x480_keeps_codec_no_original", nil, 720 << 16, "1.212", "1.818", "", "", "16:9", ""},
+		{"valid_pasp_survives_trailing_invalid_pasp", [][2]uint32{{1, 1}, {0, 0}, {0xFFFFFFFF, 0xFFFFFFFF}}, 640 << 16, "1.000", "1.500", "1.212", "1.818", "3:2", "16:9"},
+	}
+	for _, tc := range controls {
+		t.Run(tc.name, func(t *testing.T) {
+			path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+				id: 1, matrix: identityMP4Matrix(), tkhdW: tc.tkhdW, tkhdH: 480 << 16,
+				sampleType: "avc1", stsdW: 720, stsdH: 480, codecBox: "avcC", codecData: avc4033, paspBoxes: tc.pasp,
+			}})
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := report.Streams[0]
+			for k, want := range map[string]string{
+				"PixelAspectRatio":            tc.wantPAR,
+				"DisplayAspectRatio":          tc.wantDAR,
+				"PixelAspectRatio_Original":   tc.wantOPAR,
+				"DisplayAspectRatio_Original": tc.wantODAR,
+			} {
+				if got := v.JSON[k]; got != want {
+					t.Errorf("%s = %q, want %q", k, got, want)
+				}
+			}
+			friendly := normalizeText(RenderText([]Report{report}))
+			if !strings.Contains(friendly, padRight("Display aspect ratio", textLabelWidth)+": "+tc.wantText+"\n") {
+				t.Errorf("friendly missing DAR %q:\n%s", tc.wantText, friendly)
+			}
+			if tc.wantOText != "" {
+				if !strings.Contains(friendly, padRight("Original display aspect ratio", textLabelWidth)+": "+tc.wantOText+"\n") {
+					t.Errorf("friendly missing Original DAR %q:\n%s", tc.wantOText, friendly)
+				}
+			} else if strings.Contains(friendly, "Original display aspect ratio") {
+				t.Errorf("friendly unexpectedly emitted Original DAR:\n%s", friendly)
+			}
+		})
+	}
+
+	t.Run("half_step_container_and_codec_match_v23_04", func(t *testing.T) {
+		for _, tc := range []struct {
+			codedWidth, cropRight, sarWidth, sarHeight uint64
+			stsdWidth, stsdHeight                      uint16
+			want                                       [4]string // PAR, Original PAR, DAR, Original DAR
+		}{
+			{1600, 5, 1, 1, 1590, 800, [4]string{"1.000", "", "1.987", "1.988"}},
+			{720, 0, 401, 400, 720, 480, [4]string{"1.003", "1.002", "1.505", "1.504"}},
+		} {
+			sps := buildH264SPSForGeometryTest(tc.codedWidth, uint64(tc.stsdHeight), true, 0, tc.cropRight, 0, 0, 255, tc.sarWidth, tc.sarHeight)
+			path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+				id: 1, matrix: identityMP4Matrix(), sampleType: "avc1", stsdW: tc.stsdWidth, stsdH: tc.stsdHeight,
+				codecBox: "avcC", codecData: buildAVCCRecordForTest(sps), paspBoxes: [][2]uint32{{uint32(tc.sarWidth), uint32(tc.sarHeight)}},
+			}})
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := report.Streams[0].JSON
+			if got := [4]string{v["PixelAspectRatio"], v["PixelAspectRatio_Original"], v["DisplayAspectRatio"], v["DisplayAspectRatio_Original"]}; got != tc.want {
+				t.Errorf("%dx%d SAR %d:%d = %q, want %q", tc.stsdWidth, tc.stsdHeight, tc.sarWidth, tc.sarHeight, got, tc.want)
+			}
+		}
+	})
+
+	// C608222 witness: stsd 854x480, tkhd 55924053/31457280, pasp 1280:1281, AVC coded 864x480 right crop 5 -> visible 854x480 SAR 1280:1281.
+	t.Run("C608222_pasp_three_decimal_fill_retains_1777_and_1778", func(t *testing.T) {
+		sps := buildH264SPSForGeometryTest(864, 480, true, 0, 5, 0, 0, 255, 1280, 1281)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 55924053, tkhdH: 31457280,
+			sampleType: "avc1", stsdW: 854, stsdH: 480, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+			paspBoxes: [][2]uint32{{1280, 1281}},
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		for k, want := range map[string]string{
+			"Width":                       "854",
+			"Height":                      "480",
+			"Stored_Width":                "864",
+			"Stored_Height":               "",
+			"Sampled_Width":               "854",
+			"Sampled_Height":              "480",
+			"PixelAspectRatio":            "0.999",
+			"PixelAspectRatio_Original":   "",
+			"DisplayAspectRatio":          "1.777",
+			"DisplayAspectRatio_Original": "1.778",
+		} {
+			if got := v.JSON[k]; got != want {
+				t.Errorf("C608222 %s = %q, want %q", k, got, want)
+			}
+		}
+		friendly := normalizeText(RenderText([]Report{report}))
+		assertRowOrder(t, friendly,
+			padRight("Display aspect ratio", textLabelWidth)+": 16:9\n",
+			padRight("Original display aspect ratio", textLabelWidth)+": 16:9\n",
+		)
+	})
+
+	// HEVC VUI SAR (standard IDC 5 = 40:33 and extended 255 = 1280:1281) + fractional tkhd + scaled matrix.
+	t.Run("hevc_vui_sar_and_fractional_tkhd", func(t *testing.T) {
+		hevcSPS := buildHEVCSPS(hevcSPSOpts{picWidth: 720, picHeight: 480, vui: true, sarIDC: 5, chromaLoc: -1})
+		parsed := parseHEVCSPS(hevcSPS)
+		if !parsed.HasSAR || parsed.SARWidth != 40 || parsed.SARHeight != 33 {
+			t.Fatalf("parseHEVCSPS SAR = %d:%d (has=%v), want 40:33", parsed.SARWidth, parsed.SARHeight, parsed.HasSAR)
+		}
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 720 << 16, tkhdH: 480 << 16,
+			sampleType: "hvc1", stsdW: 720, stsdH: 480, codecBox: "hvcC", codecData: buildHVCCRecord(hevcSPS, nil),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := report.Streams[0].JSON["PixelAspectRatio"]; got != "1.212" {
+			t.Errorf("HEVC PAR = %q, want 1.212", got)
+		}
+		if got := report.Streams[0].JSON["DisplayAspectRatio"]; got != "1.818" {
+			t.Errorf("HEVC DAR = %q, want 1.818", got)
+		}
+
+		// Fractional tkhd without pasp (55924053 / 65536 = 853.333328 vs stsd 854) is eligible.
+		hevcExt := buildHEVCSPS(hevcSPSOpts{picWidth: 864, picHeight: 480, confWin: true, confRight: 5, vui: true, sarIDC: 255, sarWidth: 1280, sarHeight: 1281, chromaLoc: -1})
+		fracPath := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 55924053, tkhdH: 31457280,
+			sampleType: "hvc1", stsdW: 854, stsdH: 480, codecBox: "hvcC", codecData: buildHVCCRecord(hevcExt, nil),
+		}})
+		fracReport, err := AnalyzeFile(fracPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fracReport.Streams[0].JSON["DisplayAspectRatio"]; got != "1.778" {
+			t.Errorf("fractional tkhd DAR = %q, want 1.778", got)
+		}
+		if got := fracReport.Streams[0].JSON["PixelAspectRatio"]; got != "0.999" {
+			t.Errorf("fractional tkhd PAR = %q, want 0.999", got)
+		}
+	})
+}
+
+func TestMP4RotationFromTkhdMatrixIssue86(t *testing.T) {
+	sps := buildH264SPSForGeometryTest(640, 480, true, 0, 0, 0, 0, 0, 0, 0)
+	avc := buildAVCCRecordForTest(sps)
+
+	rot90 := [9]int32{0, 1 << 16, 0, -(1 << 16), 0, 0, 123 << 16, 456 << 16, 1 << 30} // with translation x,y
+	rot180 := [9]int32{-(1 << 16), 0, 0, 0, -(1 << 16), 0, 0, 0, 1 << 30}
+	rot270 := [9]int32{0, -(1 << 16), 0, 1 << 16, 0, 0, 0, 0, 1 << 30}
+	rot45 := [9]int32{1 << 16, 1 << 16, 0, -(1 << 16), 1 << 16, 0, 0, 0, 1 << 30}
+	rot225Scaled := [9]int32{-(2 << 16), -(2 << 16), 0, 2 << 16, -(2 << 16), 0, 0, 0, 1 << 30}
+	rotTiny := [9]int32{250 << 16, 1 << 16, 0, -(1 << 16), 250 << 16, 0, 0, 0, 1 << 30} // ~0.229 deg -> rounds to 0° but nonzero!
+	degenerate := [9]int32{0, 0, 0, 0, 0, 0, 0, 0, 1 << 30}
+
+	cases := []struct {
+		name       string
+		spec       mp4GeometryTrackSpec
+		wantJSON   string
+		wantText   string // "" means omitted
+		wantRaw    string
+		wantWidth  string
+		wantHeight string
+	}{
+		{"v0_identity_zero_structured_only", mp4GeometryTrackSpec{id: 1, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "0.000", "", "", "640", "480"},
+		{"v0_90_deg_preserves_encoded_dimensions", mp4GeometryTrackSpec{id: 1, matrix: rot90, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "90.000", "90°", "90°", "640", "480"},
+		{"v1_180_deg_mdia_before_tkhd_with_elst", mp4GeometryTrackSpec{id: 1, tkhdVer: 1, mdiaFirst: true, matrix: rot180, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc, elst: []mp4EditEntry{{duration: 1000, mediaTime: 0, rate: 1 << 16}}}, "180.000", "180°", "180°", "640", "480"},
+		{"v0_270_deg_negative_normalized", mp4GeometryTrackSpec{id: 1, matrix: rot270, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "270.000", "270°", "270°", "640", "480"},
+		{"non_quadrant_45_deg", mp4GeometryTrackSpec{id: 1, matrix: rot45, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "45.000", "45°", "45°", "640", "480"},
+		{"signed_scaled_225_deg", mp4GeometryTrackSpec{id: 1, matrix: rot225Scaled, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "225.000", "225°", "225°", "640", "480"},
+		{"tiny_nonzero_angle_shows_0_deg", mp4GeometryTrackSpec{id: 1, matrix: rotTiny, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "0.229", "0°", "0°", "640", "480"},
+		{"degenerate_zero_vector_omits_rotation", mp4GeometryTrackSpec{id: 1, matrix: degenerate, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "", "", "", "640", "480"},
+		{"truncated_tkhd_omits_rotation_keeps_id", mp4GeometryTrackSpec{id: 7, truncTkhd: true, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "", "", "", "640", "480"},
+		{"missing_tkhd_omits_rotation", mp4GeometryTrackSpec{omitTkhd: true, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc}, "", "", "", "640", "480"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{tc.spec})
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := report.Streams[0]
+			if got := v.JSON["Rotation"]; got != tc.wantJSON {
+				t.Errorf("JSON Rotation = %q, want %q", got, tc.wantJSON)
+			}
+			if v.JSON["Width"] != tc.wantWidth || v.JSON["Height"] != tc.wantHeight {
+				t.Errorf("dimensions = %sx%s, want %sx%s", v.JSON["Width"], v.JSON["Height"], tc.wantWidth, tc.wantHeight)
+			}
+			friendly := normalizeText(RenderText([]Report{report}))
+			raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
+			csv := RenderCSV([]Report{report})
+			html := RenderHTML([]Report{report})
+			if tc.wantText != "" {
+				if !strings.Contains(friendly, padRight("Rotation", textLabelWidth)+": "+tc.wantText+"\n") {
+					t.Errorf("friendly missing Rotation %q:\n%s", tc.wantText, friendly)
+				}
+				if !strings.Contains(raw, padRawTextLabel("Rotation/String", 33)+": "+tc.wantRaw+"\n") {
+					t.Errorf("raw missing Rotation/String %q:\n%s", tc.wantRaw, raw)
+				}
+				if !strings.Contains(csv, "Rotation,"+tc.wantText+"\n") || !strings.Contains(html, "<td>Rotation</td><td>"+tc.wantText+"</td>") {
+					t.Errorf("CSV/HTML missing Rotation %q", tc.wantText)
+				}
+			} else {
+				_, friendlyVideo, _ := strings.Cut(friendly, "\nVideo\n")
+				_, rawVideo, _ := strings.Cut(raw, "\nVideo\n")
+				_, csvVideo, _ := strings.Cut(csv, "\nVideo\n")
+				_, htmlVideo, _ := strings.Cut(html, ">Video<")
+				for label, out := range map[string]string{"friendly": friendlyVideo, "raw": rawVideo, "csv": csvVideo, "html": htmlVideo} {
+					if strings.Contains(out, "Rotation") {
+						t.Errorf("%s unexpectedly printed Rotation:\n%s", label, out)
+					}
+				}
+			}
+		})
+	}
+
+	// Multiple video tracks keep independent rotation state.
+	t.Run("multi_video_tracks_independent_orientations", func(t *testing.T) {
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{
+			{id: 1, matrix: rot90, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc},
+			{id: 2, matrix: rot270, tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc},
+			{id: 3, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "avc1", stsdW: 640, stsdH: 480, codecBox: "avcC", codecData: avc},
+		})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Streams) != 3 {
+			t.Fatalf("got %d tracks, want 3", len(report.Streams))
+		}
+		wants := []string{"90.000", "270.000", "0.000"}
+		for i, want := range wants {
+			if got := report.Streams[i].JSON["Rotation"]; got != want {
+				t.Errorf("track %d Rotation = %q, want %q", i+1, got, want)
+			}
+		}
+	})
+}
+
+func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
+	t.Run("C608279_both_axes_conflict_with_stored_width_equal_primary", func(t *testing.T) {
+		// stsd 864x470; AVC coded 864x480, right crop 5 (10px) -> visible 854x480.
+		sps := buildH264SPSForGeometryTest(864, 480, true, 0, 5, 0, 0, 0, 0, 0)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 864 << 16, tkhdH: 470 << 16,
+			sampleType: "avc1", stsdW: 864, stsdH: 470, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		for k, want := range map[string]string{
+			"Width":           "864",
+			"Width_Original":  "854",
+			"Height":          "470",
+			"Height_Original": "480",
+			"Stored_Width":    "864",
+			"Stored_Height":   "",
+			"Sampled_Width":   "854",
+			"Sampled_Height":  "480",
+		} {
+			if got := v.JSON[k]; got != want {
+				t.Errorf("C608279 %s = %q, want %q", k, got, want)
+			}
+		}
+		friendly := normalizeText(RenderText([]Report{report}))
+		assertRowOrder(t, friendly,
+			padRight("Width", textLabelWidth)+": 864 pixels\n",
+			padRight("Original width", textLabelWidth)+": 854 pixels\n",
+			padRight("Height", textLabelWidth)+": 470 pixels\n",
+			padRight("Original height", textLabelWidth)+": 480 pixels\n",
+		)
+		raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
+		assertRowOrder(t, raw,
+			padRawTextLabel("Width/String", 33)+": 864 pixel\n",
+			padRawTextLabel("Width_Original/String", 33)+": 854 pixel\n",
+			padRawTextLabel("Height/String", 33)+": 470 pixel\n",
+			padRawTextLabel("Height_Original/String", 33)+": 480 pixel\n",
+		)
+		xmlOut := RenderXML([]Report{report})
+		for _, want := range []string{"<Width>864</Width>", "<Width_Original>854</Width_Original>", "<Height>470</Height>", "<Height_Original>480</Height_Original>", "<Stored_Width>864</Stored_Width>", "<Sampled_Width>854</Sampled_Width>", "<Sampled_Height>480</Sampled_Height>"} {
+			if !strings.Contains(xmlOut, want) {
+				t.Errorf("XML missing %s", want)
+			}
+		}
+		if strings.Contains(xmlOut, "<Stored_Height>") {
+			t.Errorf("XML unexpectedly emitted Stored_Height:\n%s", xmlOut)
+		}
+	})
+
+	t.Run("C608715_height_only_conflict_without_codec_crop_omits_stored", func(t *testing.T) {
+		sps := buildH264SPSForGeometryTest(1280, 720, true, 0, 0, 0, 0, 0, 0, 0)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 1280 << 16, tkhdH: 736 << 16,
+			sampleType: "avc1", stsdW: 1280, stsdH: 736, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		for k, want := range map[string]string{
+			"Width":           "1280",
+			"Width_Original":  "",
+			"Height":          "736",
+			"Height_Original": "720",
+			"Stored_Width":    "",
+			"Stored_Height":   "",
+			"Sampled_Width":   "1280",
+			"Sampled_Height":  "720",
+		} {
+			if got := v.JSON[k]; got != want {
+				t.Errorf("C608715 %s = %q, want %q", k, got, want)
+			}
+		}
+	})
+
+	t.Run("interlaced_avc_crop_and_malformed_crop_rejection", func(t *testing.T) {
+		// Interlaced 4:2:0: cropUnitY = 2 * (2 - 0) = 4; coded 1920x1088, bottom crop 2 -> 8 pixels -> 1920x1080.
+		spsInterlaced := buildH264SPSForGeometryTest(1920, 1088, false, 0, 0, 0, 2, 0, 0, 0)
+		got := parseH264SPS(spsInterlaced)
+		if got.CodedWidth != 1920 || got.CodedHeight != 1088 || got.Width != 1920 || got.Height != 1080 {
+			t.Fatalf("interlaced AVC crop = %dx%d (coded %dx%d), want 1920x1080 (coded 1920x1088)", got.Width, got.Height, got.CodedWidth, got.CodedHeight)
+		}
+		// Malformed excessive crop must be rejected (zero dimensions, no trusted geometry).
+		spsBad := buildH264SPSForGeometryTest(320, 240, true, 100, 100, 0, 0, 0, 0, 0) // 400px crop > 320px
+		if bad := parseH264SPS(spsBad); bad.Width != 0 || bad.Height != 0 || bad.CodedWidth != 0 {
+			t.Fatalf("malformed AVC crop accepted: %+v", bad)
+		}
+		hevcBad := buildHEVCSPS(hevcSPSOpts{picWidth: 320, picHeight: 240, confWin: true, confLeft: 100, confRight: 100, chromaLoc: -1})
+		if bad := parseHEVCSPS(hevcBad); bad.Width != 0 || bad.Height != 0 || bad.CodedWidth != 0 {
+			t.Fatalf("malformed HEVC crop accepted: %+v", bad)
+		}
+	})
+
+	t.Run("absent_or_invalid_sps_does_not_manufacture_stored_or_sampled", func(t *testing.T) {
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 1920 << 16, tkhdH: 1080 << 16,
+			sampleType: "avc1", stsdW: 1920, stsdH: 1080, codecBox: "avcC", codecData: []byte{1, 0x64, 0, 0x1F}, // truncated
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		for _, absent := range []string{"Stored_Width", "Stored_Height", "Sampled_Width", "Sampled_Height", "Width_Original", "Height_Original"} {
+			if got := v.JSON[absent]; got != "" {
+				t.Errorf("invalid avcC manufactured %s = %q", absent, got)
+			}
+		}
+	})
+
+	t.Run("zero_stsd_uses_codec_without_inventing_original", func(t *testing.T) {
+		sps := buildH264SPSForGeometryTest(1280, 720, true, 0, 0, 0, 0, 0, 0, 0)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(),
+			sampleType: "avc1", stsdW: 0, stsdH: 0, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		if v.JSON["Width"] != "1280" || v.JSON["Height"] != "720" || v.JSON["Sampled_Width"] != "1280" || v.JSON["Sampled_Height"] != "720" {
+			t.Errorf("zero stsd dims = %+v", v.JSON)
+		}
+		if v.JSON["Width_Original"] != "" || v.JSON["Height_Original"] != "" {
+			t.Errorf("zero stsd invented Original: %q / %q", v.JSON["Width_Original"], v.JSON["Height_Original"])
+		}
+	})
+}
+
+// av1GeometryOpts selects the header bits that decide whether a frame's size
+// is the sequence maximum.
+type av1GeometryOpts struct {
+	operatingPointIDC, superres, notKey, override, renderDiffers uint32
+	showExisting, hidden, frameIDs, decoderModel                 bool
+}
+
+// buildAV1GeometryOBUs returns a sequence header OBU and a frame OBU for a
+// 3840x1604 sequence.
+func buildAV1GeometryOBUs(opts av1GeometryOpts) (sequence, frame []byte) {
+	bits := make([]byte, 40)
+	pos := 0
+	put := func(value uint32, width int) { writeBits(bits, &pos, value, width) }
+	flag := func(value bool) {
+		if value {
+			put(1, 1)
+		} else {
+			put(0, 1)
+		}
+	}
+	put(0, 5)               // profile 0, not a still picture, full header
+	flag(opts.decoderModel) // timing_info_present_flag
+	if opts.decoderModel {
+		put(1, 32)
+		put(1, 32)
+		put(1, 1) // equal_picture_interval
+		put(1, 1) // num_ticks_per_picture_minus_1
+		put(1, 1) // decoder_model_info_present_flag
+		put(0, 5+32+5+5)
+	}
+	put(0, 1+5) // no initial display delay, one operating point
+	put(opts.operatingPointIDC, 12)
+	put(0, 5) // seq_level_idx
+	if opts.decoderModel {
+		put(0, 1)
+	}
+	put(11, 4)
+	put(10, 4)
+	put(3839, 12)
+	put(1603, 11)
+	flag(opts.frameIDs)
+	if opts.frameIDs {
+		put(1, 4) // delta_frame_id_length_minus_2
+		put(2, 3) // additional_frame_id_length_minus_1
+	}
+	put(0, 3+4)
+	put(1, 1) // enable_order_hint
+	put(0, 2)
+	put(3, 2) // select screen content tools and integer MV per frame
+	put(6, 3) // order_hint_bits_minus_1
+	put(opts.superres, 1)
+	put(0, 2)
+	put(0, 3)     // 8 bit, colour, no description
+	put(0, 1+2+1) // range, chroma position, separate_uv_delta_q
+	put(0, 1)     // film grain
+	put(1, 1)     // trailing bit
+	sequence = append([]byte{0x0A, byte((pos + 7) / 8)}, bits[:(pos+7)/8]...)
+
+	bits, pos = make([]byte, 8), 0
+	flag(opts.showExisting)
+	put(opts.notKey, 2)
+	flag(!opts.hidden)
+	put(0, 1) // disable_cdf_update
+	put(1, 1) // allow_screen_content_tools
+	put(1, 1) // force_integer_mv
+	if opts.frameIDs {
+		put(0x3F, 6)
+	}
+	put(opts.override, 1)
+	put(0x7F, 7) // order_hint
+	if opts.decoderModel {
+		put(0, 1) // buffer_removal_time_present_flag
+	}
+	put(0, int(opts.superres)) // use_superres
+	put(opts.renderDiffers, 1)
+	return sequence, append([]byte{0x32, 8}, bits...)
+}
+
+func TestMatroskaAV1HeaderStripping(t *testing.T) {
+	seq, frame := buildAV1GeometryOBUs(av1GeometryOpts{})
+	_, override := buildAV1GeometryOBUs(av1GeometryOpts{override: 1})
+	padding := bytes.Join([][]byte{seq, frame, {0x80}}, nil)
+	for _, tc := range []struct {
+		name          string
+		scope         byte
+		prefix, block []byte
+		width, height string
+	}{
+		{"sequence", 0, seq, frame, "3840", "1604"},
+		{"padding", 1, []byte{0x7a, byte(len(padding))}, bytes.Join([][]byte{padding, seq, override}, nil), "", ""},
+		{"private_only", 2, []byte{0x81}, bytes.Join([][]byte{seq, frame}, nil), "3840", "1604"},
+		{"both", 3, seq, frame, "3840", "1604"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compression := append(buildMatroskaElement(mkvIDContentCompAlgo, encodeMatroskaUint(3)),
+				buildMatroskaElement(mkvIDContentCompSettings, tc.prefix)...)
+			settings := buildMatroskaElement(mkvIDContentCompression, compression)
+			if tc.scope != 0 {
+				settings = append(settings, buildMatroskaElement(mkvIDContentEncodingScope, []byte{tc.scope})...)
+			}
+			encoding := buildMatroskaElement(mkvIDContentEncoding, settings)
+			video := append(buildMatroskaVideoSettings(3840, 1604), buildMatroskaElement(mkvIDContentEncodings, encoding)...)
+			s := analyzeMatroskaGeometryBlock(t, "V_AV1", nil, video, tc.block)
+			if got := s.JSON["MuxingMode"]; got != "Header stripping" {
+				t.Errorf("MuxingMode = %q, want Header stripping", got)
+			}
+			if w, h := s.JSON["Sampled_Width"], s.JSON["Sampled_Height"]; w != tc.width || h != tc.height {
+				t.Fatalf("Sampled %qx%q, want %qx%q", w, h, tc.width, tc.height)
+			}
+		})
+	}
+}
+
+func TestMatroskaAV1SampledRequiresFrameEvidenceIssue88(t *testing.T) {
+	sequence, frame := buildAV1GeometryOBUs(av1GeometryOpts{})
+	join := func(obus ...[]byte) []byte { return bytes.Join(obus, nil) }
+	build := func(opts av1GeometryOpts) [][]byte {
+		sequence, frame := buildAV1GeometryOBUs(opts)
+		return [][]byte{join(sequence, frame)}
+	}
+	// 3840x1604 with reduced_still_picture_header.
+	reduced := []byte{0x0A, 7, 0x18, 0x2E, 0xBB, 0xFF, 0x21, 0x80, 0x01}
+	for _, test := range []struct {
+		name   string
+		blocks [][]byte
+		want   bool
+	}{
+		{"same_block", [][]byte{join([]byte{0x12, 0x00}, sequence, frame)}, true},
+		{"separate_blocks", [][]byte{sequence, frame}, true},
+		{"frame_ids", build(av1GeometryOpts{frameIDs: true}), true},
+		{"temporal_layers", build(av1GeometryOpts{operatingPointIDC: 0x103}), true},
+		{"reduced_still", [][]byte{join(reduced, []byte{0x32, 0x01, 0x00})}, true},
+		{"reduced_still_render_differs", [][]byte{join(reduced, []byte{0x32, 0x01, 0x20})}, false},
+		{"sequence_only", [][]byte{sequence}, false},
+		{"frame_only", [][]byte{frame}, false},
+		{"truncated_frame_header", [][]byte{join(sequence, []byte{0x32, 0x01, 0x16})}, false},
+		{"truncated_frame_obu", [][]byte{join(sequence, frame[:4]), frame}, false},
+		{"size_override", build(av1GeometryOpts{override: 1}), false},
+		{"size_override_then_full_size", append(build(av1GeometryOpts{override: 1}), join(sequence, frame)), false},
+		{"superres_enabled", build(av1GeometryOpts{superres: 1}), false},
+		{"render_size", build(av1GeometryOpts{renderDiffers: 1}), false},
+		{"show_existing", build(av1GeometryOpts{showExisting: true}), false},
+		{"inter_frame", build(av1GeometryOpts{notKey: 1}), false},
+		{"hidden_key_frame", build(av1GeometryOpts{hidden: true}), false},
+		{"spatial_layers", build(av1GeometryOpts{operatingPointIDC: 0x301}), false},
+		{"decoder_model", build(av1GeometryOpts{decoderModel: true}), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			builder := newCanonicalStreamBuilder(StreamVideo)
+			builder.Fill("ID", "1", "ID", "1")
+			builder.Fill("Format", "AV1", "Format", "AV1")
+			builder.Fill("Width", "3840", "Width", "3 840 pixels")
+			info := MatroskaInfo{Tracks: []Stream{builder.Snapshot(canonicalStreamPolicy{})}}
+			probe := &matroskaVideoProbe{codec: "AV1", targetPackets: 8, budget: &matroskaVideoProbeBudget{remaining: 4096}}
+			probes := map[uint64]*matroskaVideoProbe{1: probe}
+			blocks := make([][]byte, len(test.blocks))
+			for i, block := range test.blocks {
+				blocks[i] = mkvBlockNoLace(block)
+			}
+			cluster := mkvClusterWithSimpleBlocks(blocks...)
+			scanMatroskaClusters(bytes.NewReader(cluster), 0, int64(len(cluster)), 1000000, nil, probes, false, false, 0.5, 1, nil, nil)
+			applyMatroskaVideoProbes(&info, probes)
+
+			report := Report{General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}}, Streams: info.Tracks}
+			attachCanonicalStore(&report)
+			jsonOut, xmlOut := RenderJSON([]Report{report}), RenderXML([]Report{report})
+			for out, wants := range map[string][]string{
+				jsonOut: {`"Sampled_Width":"3840"`, `"Sampled_Height":"1604"`},
+				xmlOut:  {"<Sampled_Width>3840</Sampled_Width>", "<Sampled_Height>1604</Sampled_Height>"},
+			} {
+				for _, want := range wants {
+					if strings.Contains(out, want) != test.want {
+						t.Errorf("%s present = %v, want %v:\n%s", want, !test.want, test.want, out)
+					}
+				}
+				if !test.want && strings.Contains(out, "Sampled_") {
+					t.Errorf("Sampled published without evidence:\n%s", out)
+				}
+			}
+		})
+	}
+}

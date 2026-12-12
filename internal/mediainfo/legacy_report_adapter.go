@@ -214,6 +214,22 @@ var parserPresentationFactRows = map[string]string{
 	"Encoded_Library_Name":        "Writing library",
 	"Encoded_Library_Version":     "Writing library",
 	"Encoded_Library_Date":        "Writing library",
+	"Width_Original":              "Original width",
+	"Height_Original":             "Original height",
+	"Sampled_Width":               "Width",
+	"Sampled_Height":              "Height",
+	"Stored_Width":                "Width",
+	"Stored_Height":               "Height",
+	"PixelAspectRatio":            "Display aspect ratio",
+	"PixelAspectRatio_Original":   "Original display aspect ratio",
+	"DisplayAspectRatio":          "Display aspect ratio",
+	"DisplayAspectRatio_Original": "Original display aspect ratio",
+	"Rotation":                    "Rotation",
+	"FrameRate_Num":               "Frame rate",
+	"FrameRate_Den":               "Frame rate",
+	"FrameCount":                  "Frame rate",
+	"BitRate":                     "Bit rate",
+	"BitRate_Nominal":             "Nominal bit rate",
 }
 
 // stripUnchangedSnapshotMaps keeps explicit compatibility-map changes and
@@ -263,6 +279,15 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			stream.legacyJSONRawDeleted[key] = struct{}{}
 		}
 	}
+	// Timing edits through either public surface invalidate these derived values.
+	edited := func(row, key string) bool {
+		return findField(stream.Fields, row) != findField(snapshot.Fields, row) || stream.JSON[key] != snapshot.JSON[key]
+	}
+	rateEdited := edited("Frame rate", "FrameRate")
+	derivedStale := map[string]bool{
+		"FrameRate_Num": rateEdited, "FrameRate_Den": rateEdited,
+		"FrameCount": rateEdited || edited("Duration", "Duration"),
+	}
 	// Friendly format and language rows cannot recover their canonical facts
 	// (including language suffix case), so keep a fact unless its row was edited.
 	for key, value := range stream.JSON {
@@ -270,7 +295,7 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			if keepTSMenuPositions && (key == "List_StreamKind" || key == "List_StreamPos") {
 				continue
 			}
-			if row, ok := parserPresentationFactRows[key]; ok && findField(stream.Fields, row) == findField(snapshot.Fields, row) {
+			if row, ok := parserPresentationFactRows[key]; ok && !derivedStale[key] && findField(stream.Fields, row) == findField(snapshot.Fields, row) {
 				continue
 			}
 			delete(stream.JSON, key)

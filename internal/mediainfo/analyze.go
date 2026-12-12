@@ -409,10 +409,6 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				var bitrate float64
 				trackFacts := newMP4StructuredFacts(track.canonicalSeed)
 				var extraNode *structuredNode
-				if track.Kind == StreamVideo {
-					trackFacts.Set("Rotation", "0.000")
-					builder.Structured("Rotation", "0.000")
-				}
 				if encoded := formatMP4UTCTime(track.CreationTime); encoded != "" {
 					fields = appendFieldUnique(fields, Field{Name: "Encoded date", Value: encoded})
 					builder.Fill("Encoded_Date", encoded, "Encoded date", encoded)
@@ -664,13 +660,13 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 					builder.Fill("Forced", "No", "Forced", "No")
 				}
-				if track.Width > 0 {
+				if track.Width > 0 && !builder.HasStructured("Width") {
 					builder.Fill("Width", strconv.FormatUint(track.Width, 10), "Width", formatPixels(track.Width))
 				}
-				if track.Height > 0 {
+				if track.Height > 0 && !builder.HasStructured("Height") {
 					builder.Fill("Height", strconv.FormatUint(track.Height, 10), "Height", formatPixels(track.Height))
 				}
-				if displayAspect := findField(fields, "Display aspect ratio"); displayAspect != "" && trackFacts.Canonical("DisplayAspectRatio") == "" {
+				if displayAspect := findField(fields, "Display aspect ratio"); displayAspect != "" && trackFacts.Canonical("DisplayAspectRatio") == "" && !builder.HasStructured("DisplayAspectRatio") {
 					if value, ok := parseRatioFloat(displayAspect); ok {
 						builder.Fill("DisplayAspectRatio", formatJSONFloat(value), "Display aspect ratio", displayAspect)
 					}
@@ -2500,16 +2496,6 @@ func applyMatroskaWriterRules(writingApp string, general *Stream, streams []Stre
 	handBrakeDurationRules := handBrake && !handBrakeHEVC
 	for i := range streams {
 		stream := &streams[i]
-		if stream.Kind == StreamVideo && matroskaStreamDisplay(*stream, "Format") == "HEVC" && strings.Contains(matroskaStreamDisplay(*stream, "Encoding settings"), " / sar=1 / ") {
-			widthText := matroskaStreamScalar(*stream, "Width")
-			heightText := matroskaStreamScalar(*stream, "Height")
-			width, widthErr := strconv.ParseFloat(widthText, 64)
-			height, heightErr := strconv.ParseFloat(heightText, 64)
-			if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
-				overrideCanonicalSeedStructured(stream, "PixelAspectRatio", "1.000")
-				overrideCanonicalSeedStructured(stream, "DisplayAspectRatio", formatJSONFloat(width/height))
-			}
-		}
 		if omitExplicitPS && stream.Kind == StreamAudio && matroskaStreamScalar(*stream, "Format_Settings_PS") == "No (Explicit)" {
 			clearCanonicalSeedField(stream, "Format_Settings_PS", "")
 		}

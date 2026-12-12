@@ -3,6 +3,8 @@ package mediainfo
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 )
 
 func formatPixels(value uint64) string {
@@ -52,9 +54,16 @@ func formatAspectRatio(width, height uint64) string {
 	if width == 0 || height == 0 {
 		return ""
 	}
-	dar := float64(width) / float64(height)
-	// Match MediaInfoLib's DisplayAspectRatio_Fill named-ratio table
-	// (File__Analyze_Streams.cpp).
+	return formatDisplayAspectRatio(float64(width) / float64(height))
+}
+
+// formatDisplayAspectRatio maps a positive aspect ratio to MediaInfo's named
+// interval table (File__Analyze_Streams.cpp), retaining the adopted 9:16 and
+// 2.39:1 conventions and falling back to a three-decimal string.
+func formatDisplayAspectRatio(dar float64) string {
+	if dar <= 0 || math.IsNaN(dar) || math.IsInf(dar, 0) {
+		return ""
+	}
 	switch {
 	case dar >= 0.54 && dar < 0.58:
 		return "9:16"
@@ -78,13 +87,39 @@ func formatAspectRatio(width, height uint64) string {
 		return "2.25:1"
 	case dar >= 2.30 && dar < 2.37:
 		return "2.35:1"
-	case dar >= 2.37 && dar < 2.395:
+	case dar >= 2.37 && dar < 2.45:
 		return "2.39:1"
-	case dar >= 2.395 && dar < 2.45:
-		return "2.40:1"
 	default:
 		return fmt.Sprintf("%.3f", dar)
 	}
+}
+
+func formatDisplayAspectRatioString(value string) string {
+	ratio, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		return ""
+	}
+	return formatDisplayAspectRatio(ratio)
+}
+
+// formatRatio3 formats the exact binary value of a positive ratio to three
+// decimal places. MediaInfo v23.04 divides container ratios as float32 and
+// codec ratios as float64, which decides half-step results such as 1590/800.
+func formatRatio3(value float64) string {
+	if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return ""
+	}
+	return fmt.Sprintf("%.3f", value)
+}
+
+// formatRotationString formats a nonzero numeric rotation in degrees.
+// Zero rotation stays structured-only and returns "".
+func formatRotationString(value string) string {
+	rot, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(rot) || math.IsInf(rot, 0) || rot == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.0f°", math.Round(rot))
 }
 
 // formatBitsPerPixelFrame retains the CLI's float32 arithmetic before decimal rounding.

@@ -272,10 +272,8 @@ func applyMatroskaHEVCCanonicalCodec(builder *canonicalStreamBuilder, facts matr
 		value := strconv.Itoa(int(facts.hevc.bitDepth))
 		builder.Fill("BitDepth", value, "Bit depth", value+" bits")
 	}
-	if facts.sps.HasVideoFmt {
-		if standard := mapH264VideoFormat(facts.sps.VideoFormat); standard != "" {
-			builder.Fill("Standard", standard, "Standard", standard)
-		}
+	if standard := matroskaSPSStandard(facts.sps); standard != "" {
+		builder.Fill("Standard", standard, "Standard", standard)
 	}
 }
 
@@ -294,10 +292,8 @@ func applyMatroskaH264CanonicalColorModel(builder *canonicalStreamBuilder, sps h
 		value := strconv.Itoa(sps.BitDepth)
 		builder.Fill("BitDepth", value, "Bit depth", value+" bits")
 	}
-	if sps.HasVideoFmt {
-		if standard := mapH264VideoFormat(sps.VideoFormat); standard != "" {
-			builder.Fill("Standard", standard, "Standard", standard)
-		}
+	if standard := matroskaSPSStandard(sps); standard != "" {
+		builder.Fill("Standard", standard, "Standard", standard)
 	}
 }
 
@@ -397,125 +393,237 @@ func applyMatroskaStaticVideoCodecFacts(builder *canonicalStreamBuilder, facts m
 	}
 }
 
-// applyMatroskaStaticVideoBitRateDensity derives the text-only coded-pixel
+// applyMatroskaStaticVideoBitRateDensity derives the text-only visible-pixel
 // density from TrackEntry bitrate, geometry, and default frame timing.
 func applyMatroskaStaticVideoBitRateDensity(builder *canonicalStreamBuilder, facts matroskaVideoCanonicalFacts) {
 	if facts.bitRate == 0 || facts.defaultDuration == 0 {
 		return
 	}
-	_, _, storedWidth, storedHeight := matroskaCanonicalVideoDimensions(facts)
-	if storedWidth == 0 || storedHeight == 0 {
+	width, height, _, _ := matroskaCanonicalVideoDimensions(facts)
+	if width == 0 || height == 0 {
 		return
 	}
 	rate := 1e9 / float64(facts.defaultDuration)
-	if bits := formatBitsPerPixelFrame(float64(facts.bitRate), storedWidth, storedHeight, rate); bits != "" {
+	if bits := formatBitsPerPixelFrame(float64(facts.bitRate), width, height, rate); bits != "" {
 		builder.Text("Bits/(Pixel*Frame)", bits)
 	}
+}
+
+type matroskaResolvedVideoGeometry struct {
+	width         uint64
+	height        uint64
+	sampledWidth  uint64
+	sampledHeight uint64
+	storedWidth   uint64
+	storedHeight  uint64
+	par           string
+	parOriginal   string
+	dar           string
+	darOriginal   string
+}
+
+func safeSubtractCrop(total, a, b uint64) (uint64, bool) {
+	if a > total || b > total-a {
+		return 0, false
+	}
+	res := total - a - b
+	return res, res > 0
+}
+
+// matroskaContainerDisplayRatio computes the Matroska container display aspect
+// ratio using Matroska DisplayUnit/PixelCrop rules and MediaInfo's narrow
+// 4:3/16:9 snapping window (File_Mk.cpp).
+func matroskaContainerDisplayRatio(info matroskaVideoInfo) (float32, bool) {
+	var dispW, dispH uint64
+	switch info.displayUnit {
+	case 0: // pixels; absent axis defaults to PixelWidth/PixelHeight after PixelCrop
+		if info.hasDisplayWidth {
+			if info.displayWidth == 0 {
+				return 0, false
+			}
+			dispW = info.displayWidth
+		} else {
+			w, ok := safeSubtractCrop(info.pixelWidth, info.cropLeft, info.cropRight)
+			if !ok {
+				return 0, false
+			}
+			dispW = w
+		}
+		if info.hasDisplayHeight {
+			if info.displayHeight == 0 {
+				return 0, false
+			}
+			dispH = info.displayHeight
+		} else {
+			h, ok := safeSubtractCrop(info.pixelHeight, info.cropTop, info.cropBottom)
+			if !ok {
+				return 0, false
+			}
+			dispH = h
+		}
+	case 1, 2, 3: // centimeters, inches, Display Aspect Ratio; no pixel default
+		if !info.hasDisplayWidth || !info.hasDisplayHeight || info.displayWidth == 0 || info.displayHeight == 0 {
+			return 0, false
+		}
+		dispW = info.displayWidth
+		dispH = info.displayHeight
+	default:
+		return 0, false
+	}
+	dar := float32(dispW) / float32(dispH)
+	if dar >= 1.777 && dar <= 1.778 {
+		dar = 16.0 / 9.0
+	} else if dar >= 1.333 && dar <= 1.334 {
+		dar = 4.0 / 3.0
+	}
+	return dar, true
+}
+
+// resolveMatroskaVideoGeometry keeps container and codec geometry snapshots
+// separate and merges them once at MediaInfo's three-decimal fill precision.
+func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaResolvedVideoGeometry {
+	width, height, storedWidth, storedHeight := matroskaCanonicalVideoDimensions(facts)
+	sampledWidth, sampledHeight := matroskaParsedCodecDimensions(facts)
+	geo := matroskaResolvedVideoGeometry{
+		width:         width,
+		height:        height,
+		sampledWidth:  sampledWidth,
+		sampledHeight: sampledHeight,
+	}
+	if storedWidth > 0 && storedWidth != width {
+		geo.storedWidth = storedWidth
+	}
+	if storedHeight > 0 && storedHeight != height {
+		geo.storedHeight = storedHeight
+	}
+	if width == 0 || height == 0 {
+		return geo
+	}
+
+	var codecPARStr, codecDARStr string
+	// Like v23.04, AVC implies square pixels but HEVC needs an explicit VUI SAR.
+	hasCodec := sampledWidth > 0 && sampledHeight > 0 && (facts.sps.HasSAR || facts.sps.HEVCTier == "")
+	if hasCodec {
+		codecPAR := 1.0
+		if facts.sps.HasSAR && facts.sps.SARWidth > 0 && facts.sps.SARHeight > 0 {
+			codecPAR = float64(facts.sps.SARWidth) / float64(facts.sps.SARHeight)
+		} else if facts.vc1.PixelAspectRatio > 0 {
+			codecPAR = facts.vc1.PixelAspectRatio
+		}
+		codecPARStr = formatRatio3(codecPAR)
+		codecDARStr = formatRatio3(float64(sampledWidth) * codecPAR / float64(sampledHeight))
+		hasCodec = codecPARStr != "" && codecDARStr != ""
+	}
+
+	containerDAR, hasContainer := matroskaContainerDisplayRatio(facts.video)
+	var containerPARStr, containerDARStr string
+	if hasContainer {
+		containerDARStr = formatRatio3(float64(containerDAR))
+		containerPARStr = formatRatio3(float64(containerDAR * float32(height) / float32(width)))
+		hasContainer = containerPARStr != "" && containerDARStr != ""
+	}
+
+	// Without a declared display size both ratios describe the same raster, so
+	// float32 and float64 rounding must not turn it into a container conflict.
+	if hasCodec && containerPARStr == codecPARStr && !facts.video.hasDisplayWidth && !facts.video.hasDisplayHeight {
+		hasContainer = false
+	}
+
+	switch {
+	case hasContainer:
+		geo.par = containerPARStr
+		geo.dar = containerDARStr
+		if hasCodec {
+			if containerPARStr != codecPARStr {
+				geo.parOriginal = codecPARStr
+			}
+			if containerDARStr != codecDARStr {
+				geo.darOriginal = codecDARStr
+			}
+		}
+	case hasCodec:
+		geo.par = codecPARStr
+		geo.dar = codecDARStr
+	default:
+		geo.par = "1.000"
+		geo.dar = formatRatio3(float64(float32(width) / float32(height)))
+	}
+	return geo
 }
 
 // applyMatroskaStaticVideoGeometry records coded dimensions and display
 // geometry directly from Matroska Video elements.
 func applyMatroskaStaticVideoGeometry(builder *canonicalStreamBuilder, facts matroskaVideoCanonicalFacts) {
-	width, height, storedWidth, storedHeight := matroskaCanonicalVideoDimensions(facts)
-	if width > 0 {
-		raw := strconv.FormatUint(width, 10)
-		builder.Fill("Width", raw, "Width", formatPixels(width))
-		builder.Structured("Sampled_Width", raw)
+	geo := resolveMatroskaVideoGeometry(facts)
+	if geo.width > 0 {
+		raw := strconv.FormatUint(geo.width, 10)
+		builder.Fill("Width", raw, "Width", formatPixels(geo.width))
 	}
-	if height > 0 {
-		raw := strconv.FormatUint(height, 10)
-		builder.Fill("Height", raw, "Height", formatPixels(height))
-		builder.Structured("Sampled_Height", raw)
+	if geo.height > 0 {
+		raw := strconv.FormatUint(geo.height, 10)
+		builder.Fill("Height", raw, "Height", formatPixels(geo.height))
 	}
-	if storedWidth > 0 && storedWidth != width {
-		builder.Structured("Stored_Width", strconv.FormatUint(storedWidth, 10))
+	if geo.sampledWidth > 0 {
+		builder.Structured("Sampled_Width", strconv.FormatUint(geo.sampledWidth, 10))
 	}
-	if storedHeight == height && height > 0 && facts.codecID == "V_MPEG4/ISO/AVC" && height%16 != 0 {
-		storedHeight = ((height + 15) / 16) * 16
+	if geo.sampledHeight > 0 {
+		builder.Structured("Sampled_Height", strconv.FormatUint(geo.sampledHeight, 10))
 	}
-	if storedHeight > 0 && storedHeight != height {
-		builder.Structured("Stored_Height", strconv.FormatUint(storedHeight, 10))
+	if geo.storedWidth > 0 {
+		builder.Structured("Stored_Width", strconv.FormatUint(geo.storedWidth, 10))
 	}
-	if width == 0 || height == 0 {
+	if geo.storedHeight > 0 {
+		builder.Structured("Stored_Height", strconv.FormatUint(geo.storedHeight, 10))
+	}
+	if geo.width == 0 || geo.height == 0 {
 		return
 	}
+	if matroskaSPSStandard(facts.sps) == "" {
+		if standard := matroskaGeometryStandard(geo.width, geo.height); standard != "" {
+			builder.Fill("Standard", standard, "Standard", standard)
+		}
+	}
+	if geo.par != "" {
+		builder.Structured("PixelAspectRatio", geo.par)
+	}
+	if geo.parOriginal != "" {
+		builder.Structured("PixelAspectRatio_Original", geo.parOriginal)
+	}
+	if geo.dar != "" {
+		builder.Fill("DisplayAspectRatio", geo.dar, "Display aspect ratio", formatDisplayAspectRatioString(geo.dar))
+	}
+	if geo.darOriginal != "" {
+		builder.Fill("DisplayAspectRatio_Original", geo.darOriginal, "Original display aspect ratio", formatDisplayAspectRatioString(geo.darOriginal))
+	}
+}
+
+func matroskaSPSStandard(sps h264SPSInfo) string {
+	if !sps.HasVideoFmt {
+		return ""
+	}
+	return mapH264VideoFormat(sps.VideoFormat)
+}
+
+func matroskaGeometryStandard(width, height uint64) string {
 	if width == 720 {
 		switch height {
 		case 480:
-			builder.Fill("Standard", "NTSC", "Standard", "NTSC")
+			return "NTSC"
 		case 576:
-			builder.Fill("Standard", "PAL", "Standard", "PAL")
+			return "PAL"
 		}
 	}
-	displayWidth := facts.video.displayWidth
-	displayHeight := facts.video.displayHeight
-	aspectWidth := width
-	aspectHeight := height
-	if displayWidth > 0 && displayHeight > 0 {
-		sampledRatio := float64(width) / float64(height)
-		displayRatio := float64(displayWidth) / float64(displayHeight)
-		if math.Abs(sampledRatio-displayRatio) >= 0.005 {
-			aspectWidth = displayWidth
-			aspectHeight = displayHeight
-		}
-	}
-	pixelRatio := 1.0
-	displayRatio := float64(aspectWidth) / float64(aspectHeight)
-	if facts.sps.HasSAR && facts.sps.SARWidth > 0 && facts.sps.SARHeight > 0 && facts.sps.SARWidth != facts.sps.SARHeight {
-		pixelRatio = float64(facts.sps.SARWidth) / float64(facts.sps.SARHeight)
-		displayRatio = float64(width) / float64(height) * pixelRatio
-		containerRatio := 0.0
-		hasContainerRatio := facts.video.hasDisplayWidth && facts.video.hasDisplayHeight && displayWidth > 0 && displayHeight > 0
-		if hasContainerRatio {
-			containerRatio = float64(displayWidth) / float64(displayHeight)
-		}
-		storedDiffers := storedWidth != width || storedHeight != height
-		if storedDiffers && hasContainerRatio && math.Abs(containerRatio-displayRatio) > 1e-9 {
-			builder.Structured("PixelAspectRatio", formatMatroskaRatio(displayWidth*height, displayHeight*width))
-			builder.Structured("PixelAspectRatio_Original", formatMatroskaRatio(uint64(facts.sps.SARWidth), uint64(facts.sps.SARHeight)))
-			builder.Fill("DisplayAspectRatio", formatMatroskaRatio(displayWidth, displayHeight), "Display aspect ratio", formatAspectRatio(displayWidth, displayHeight))
-			builder.Structured("DisplayAspectRatio_Original", formatMatroskaRatio(width*uint64(facts.sps.SARWidth), height*uint64(facts.sps.SARHeight)))
-			return
-		}
-	}
-	displayText := formatAspectRatio(aspectWidth, aspectHeight)
-	if facts.sps.HasSAR && facts.sps.SARWidth > 0 && facts.sps.SARHeight > 0 && facts.sps.SARWidth != facts.sps.SARHeight {
-		displayText = formatAspectRatio(width*uint64(facts.sps.SARWidth), height*uint64(facts.sps.SARHeight))
-	}
-	if facts.format == "AVC" || facts.format == "HEVC" {
-		actualRatio := float64(width) / float64(height)
-		projectedRatio, projected := parseRatioFloat(displayText)
-		preserveHEVCContainerRatio := facts.format == "HEVC" && projected && math.Abs(projectedRatio-actualRatio) >= 0.003
-		if math.Abs(pixelRatio-1) < 0.005 {
-			pixelRatio = 1
-			displayRatio = actualRatio
-			if preserveHEVCContainerRatio {
-				displayRatio = projectedRatio
-				pixelRatio = projectedRatio / actualRatio
-			}
-		}
-	}
-	pixelRatioJSON := formatJSONFloat(pixelRatio)
-	displayRatioJSON := formatJSONFloat(displayRatio)
-	if pixelRatio == 1 {
-		pixelRatioJSON = "1.000"
-		displayRatioJSON = formatMatroskaRatio(width, height)
-	}
-	builder.Structured("PixelAspectRatio", pixelRatioJSON)
-	builder.Fill("DisplayAspectRatio", displayRatioJSON, "Display aspect ratio", displayText)
+	return ""
 }
 
-// formatMatroskaRatio rounds a positive rational value to MediaInfo's
-// three-decimal JSON representation without binary floating-point drift.
-func formatMatroskaRatio(numerator, denominator uint64) string {
-	if denominator == 0 {
-		return ""
+func matroskaParsedCodecDimensions(facts matroskaVideoCanonicalFacts) (uint64, uint64) {
+	if facts.sps.Width > 0 || facts.sps.Height > 0 {
+		return facts.sps.Width, facts.sps.Height
 	}
-	whole := numerator / denominator
-	remainder := numerator % denominator
-	fraction := (remainder*1000 + denominator/2) / denominator
-	scaled := whole*1000 + fraction
-	return fmt.Sprintf("%d.%03d", scaled/1000, scaled%1000)
+	if facts.vc1.Width > 0 || facts.vc1.Height > 0 {
+		return facts.vc1.Width, facts.vc1.Height
+	}
+	return 0, 0
 }
 
 // matroskaCanonicalVideoDimensions returns visible and stored dimensions after
@@ -531,14 +639,10 @@ func matroskaCanonicalVideoDimensions(facts matroskaVideoCanonicalFacts) (uint64
 	}
 	storedWidth := width
 	storedHeight := height
-	if facts.video.codedWidth > 0 {
-		storedWidth = facts.video.codedWidth
-	} else if facts.sps.CodedWidth > 0 {
+	if facts.sps.CodedWidth > 0 {
 		storedWidth = facts.sps.CodedWidth
 	}
-	if facts.video.codedHeight > 0 {
-		storedHeight = facts.video.codedHeight
-	} else if facts.sps.CodedHeight > 0 {
+	if facts.sps.CodedHeight > 0 {
 		storedHeight = facts.sps.CodedHeight
 	}
 	return width, height, storedWidth, storedHeight

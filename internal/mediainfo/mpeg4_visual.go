@@ -4,6 +4,8 @@ import "strings"
 
 type mpeg4VisualInfo struct {
 	Profile           string
+	Width             uint64
+	Height            uint64
 	BVOP              *bool
 	BVOPCount         int
 	QPel              *bool
@@ -60,6 +62,10 @@ func parseMPEG4Visual(data []byte) mpeg4VisualInfo {
 				haveVOL = true
 				volTimeRes = vol.TimeIncrementResolution
 				volInterlaced = vol.Interlaced
+				if vol.Width > 0 && vol.Height > 0 {
+					info.Width = vol.Width
+					info.Height = vol.Height
+				}
 				if vol.ChromaSubsampling != "" {
 					info.ChromaSubsampling = vol.ChromaSubsampling
 					info.ColorSpace = "YUV"
@@ -181,6 +187,8 @@ func findMPEG4StartCodes(data []byte) []mpeg4StartCode {
 }
 
 type mpeg4VOLInfo struct {
+	Width                   uint64
+	Height                  uint64
 	ChromaSubsampling       string
 	BitDepth                string
 	ScanType                string
@@ -246,11 +254,18 @@ func parseMPEG4VOL(data []byte) mpeg4VOLInfo {
 		bits := bitLength(vopTimeIncrementResolution - 1)
 		_ = br.readBitsValue(uint8(bits))
 	}
-	_ = br.readBitsValue(1)  // marker
-	_ = br.readBitsValue(13) // width
-	_ = br.readBitsValue(1)
-	_ = br.readBitsValue(13) // height
-	_ = br.readBitsValue(1)
+	var volWidth, volHeight uint64
+	if shape == 0 {
+		m1 := br.readBitsValue(1) // marker
+		w := br.readBitsValue(13)
+		m2 := br.readBitsValue(1) // marker
+		h := br.readBitsValue(13)
+		m3 := br.readBitsValue(1) // marker
+		if m1 == 1 && m2 == 1 && m3 == 1 && w > 0 && h > 0 {
+			volWidth = w
+			volHeight = h
+		}
+	}
 	interlaced := br.readBitsValue(1) == 1
 	_ = br.readBitsValue(1) // obmc_disable
 	// sprite_enable is 1-bit for verid==1, else 2-bit.
@@ -302,6 +317,8 @@ func parseMPEG4VOL(data []byte) mpeg4VOLInfo {
 
 	info := mpeg4VOLInfo{}
 	info.ChromaSubsampling = mapMPEG4Chroma(chromaFormat)
+	info.Width = volWidth
+	info.Height = volHeight
 	info.BitDepth = "8 bits"
 	info.Interlaced = interlaced
 	info.TimeIncrementResolution = vopTimeIncrementResolution

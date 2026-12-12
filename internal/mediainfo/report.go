@@ -64,6 +64,7 @@ type Stream struct {
 	mkvHEVCX265Settings      string
 	mkvTrackOffsetNs         int64
 	mkvStereoMode            uint64
+	mkvVideoInfo             matroskaVideoInfo
 	mkvTagFrameCount         bool
 	mkvTagDuration           bool
 	mkvBareTagDuration       bool

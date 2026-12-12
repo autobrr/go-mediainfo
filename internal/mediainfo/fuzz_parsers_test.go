@@ -578,3 +578,66 @@ func FuzzMP4Metadata(f *testing.F) {
 		_ = adaptReferenceDate(string(data), true)
 	})
 }
+
+func FuzzMP4VisualGeometry(f *testing.F) {
+	f.Add(make([]byte, 84))
+	f.Add(make([]byte, 96))
+	f.Add([]byte{0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
+	f.Add(make([]byte, mp4VisualSampleEntryHeaderSize+16))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		data = fuzzLimit(data)
+		tkhd, _ := parseTkhd(data)
+		h, v, hasPasp := parseMP4Pasp(data, 0)
+		sps := parseH264SPS(data)
+		hevc := parseHEVCSPS(data)
+		_ = parseVisualSampleEntry(data, "avc1")
+		_ = parseVisualSampleEntry(data, "hvc1")
+		_ = resolveMP4VisualGeometry(mp4VisualGeometryInput{
+			stsdWidth:  uint64(len(data)),
+			stsdHeight: 480,
+			hasPasp:    hasPasp,
+			paspH:      h,
+			paspV:      v,
+			sps:        sps,
+			tkhd:       tkhd,
+		})
+		_ = resolveMP4VisualGeometry(mp4VisualGeometryInput{
+			stsdWidth:  720,
+			stsdHeight: 480,
+			hasPasp:    hasPasp,
+			paspH:      h,
+			paspV:      v,
+			sps:        hevc,
+			tkhd:       tkhd,
+		})
+	})
+}
+
+func FuzzMatroskaVideoGeometry(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(buildMatroskaVideoSettings(720, 480))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		data = fuzzLimit(data)
+		video := parseMatroskaVideo(data)
+		_ = resolveMatroskaVideoGeometry(matroskaVideoCanonicalFacts{
+			format:  "AVC",
+			codecID: "V_MPEG4/ISO/AVC",
+			video:   video,
+			sps:     parseH264SPS(data),
+		})
+	})
+}
+
+func FuzzMatroskaAV1Probe(f *testing.F) {
+	for _, opts := range []av1GeometryOpts{{}, {frameIDs: true}, {override: 1}, {decoderModel: true}} {
+		sequence, frame := buildAV1GeometryOBUs(opts)
+		f.Add(append(sequence, frame...))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		probe := &matroskaVideoProbe{codec: "AV1"}
+		probeMatroskaVideo(map[uint64]*matroskaVideoProbe{1: probe}, 1, fuzzLimit(data))
+		if probe.av1Sampled && (!probe.av1FrameSeen || probe.av1.maxWidth == 0 || probe.av1.maxHeight == 0) {
+			t.Fatalf("sampled size without frame evidence: %+v", probe)
+		}
+	})
+}

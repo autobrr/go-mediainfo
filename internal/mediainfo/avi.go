@@ -51,6 +51,8 @@ type aviStream struct {
 	sampleSize      uint32
 	width           uint32
 	height          uint32
+	sampledWidth    uint64
+	sampledHeight   uint64
 	bitCount        uint16
 	audioTag        uint16
 	audioChans      uint16
@@ -355,6 +357,10 @@ func ParseAVIWithOptions(file io.ReadSeeker, size int64, opts AnalyzeOptions) (C
 				st.scanType = info.ScanType
 				st.scanOrder = info.ScanOrder
 				st.packedBitstream = info.PackedBitstream
+				if info.Width > 0 && info.Height > 0 {
+					st.sampledWidth = info.Width
+					st.sampledHeight = info.Height
+				}
 				if info.BVOPCount > 0 {
 					st.bvopCount = info.BVOPCount
 				}
@@ -511,10 +517,16 @@ func canonicalAVIVideoStream(st *aviStream, main aviMainHeader, size int64) Stre
 	if st.height > 0 {
 		builder.Fill("Height", strconv.FormatUint(uint64(st.height), 10), "Height", formatPixels(uint64(st.height)))
 	}
+	if st.sampledWidth > 0 {
+		builder.Structured("Sampled_Width", strconv.FormatUint(st.sampledWidth, 10))
+	}
+	if st.sampledHeight > 0 {
+		builder.Structured("Sampled_Height", strconv.FormatUint(st.sampledHeight, 10))
+	}
 	if st.width > 0 && st.height > 0 {
 		ratio := float64(st.width) / float64(st.height)
-		builder.Fill("PixelAspectRatio", "1.000", "Pixel aspect ratio", "1.000")
-		builder.Fill("DisplayAspectRatio", formatJSONFloat(ratio), "Display aspect ratio", formatAVIAspectRatio(ratio))
+		builder.Structured("PixelAspectRatio", "1.000")
+		builder.Fill("DisplayAspectRatio", formatJSONFloat(ratio), "Display aspect ratio", formatDisplayAspectRatio(ratio))
 	}
 	if numerator, denominator, frameRate := aviReportedFrameRateRatio(st, duration); frameRate > 0 {
 		frameRateDisplay := formatFrameRateRatio(numerator, denominator)
@@ -1414,19 +1426,6 @@ func mapAVICompression(stream *aviStream) string {
 		return "Motion JPEG"
 	default:
 		return code
-	}
-}
-
-// formatAVIAspectRatio reports square-pixel AVI display geometry while using
-// conventional ratio names only for exact 4:3 and 16:9 pictures.
-func formatAVIAspectRatio(ratio float64) string {
-	switch {
-	case math.Abs(ratio-4.0/3.0) < 0.0005:
-		return "4:3"
-	case math.Abs(ratio-16.0/9.0) < 0.0005:
-		return "16:9"
-	default:
-		return fmt.Sprintf("%.3f", ratio)
 	}
 }
 
