@@ -697,6 +697,24 @@ func TestOggFLACSplitsLibFLACVendor(t *testing.T) {
 	}
 }
 
+func TestFLACDateOnlyVendorRetainsVersion(t *testing.T) {
+	const vendor = "reference libFLAC 20070917"
+	builder := newCanonicalStreamBuilder(StreamAudio)
+	builder.Fill("Format", "FLAC", "Format", "FLAC")
+	fillFLACEncodedLibrary(builder, vendor)
+	report := Report{
+		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "FLAC"}}},
+		Streams: []Stream{builder.Snapshot(canonicalStreamPolicy{})},
+	}
+	attachCanonicalStore(&report)
+	audio := renderedJSONTrack(t, []Report{report}, StreamAudio)
+	if audio["Encoded_Library"] != vendor || audio["Encoded_Library_Name"] != "libFLAC" || audio["Encoded_Library_Version"] != "20070917" || audio["Encoded_Library_Date"] != "2007-09-17" {
+		t.Fatalf("JSON audio = %#v", audio)
+	}
+	assertMatroskaTextRow(t, RenderText([]Report{report}), "Writing library", "libFLAC 20070917 (2007-09-17)")
+	assertMatroskaTextRow(t, RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}), "Encoded_Library/String", "libFLAC 20070917 (2007-09-17)")
+}
+
 // TestMP4FLACZeroChannelMaskOmitsLayout checks that a dfLa VORBIS_COMMENT
 // with WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x0 omits the derived layout and
 // positions, as standalone and Ogg FLAC do.

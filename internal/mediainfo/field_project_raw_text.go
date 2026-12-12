@@ -146,13 +146,8 @@ func projectRawTextReport(report Report) rawTextReportProjection {
 				continue
 			}
 			value := rawTextValue(version, stream.Kind, rule.Label, entry.Value.Text, structured, totalFileSize)
-			switch rule.Label {
-			case "Encoded_Library/String":
+			if rule.Label == "Encoded_Library/String" {
 				value = firstNonEmpty(library, entry.Value.Text)
-			case "Encoded_Application/String":
-				if generalFormat == "Matroska" {
-					value = firstNonEmpty(structured["Encoded_Application"], entry.Value.Text)
-				}
 			}
 			if known && value == "" {
 				continue
@@ -1272,6 +1267,9 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 		key := strings.TrimSuffix(label, "/String")
 		return formatRawTextMode(firstNonEmpty(structured[key], display), "CBR", "VBR")
 	case "Encoded_Application/String":
+		if value := structured["Encoded_Application"]; value != "" {
+			return value
+		}
 		if name, version := structured["Encoded_Application_Name"], structured["Encoded_Application_Version"]; name != "" && version != "" {
 			return name + " " + version
 		}

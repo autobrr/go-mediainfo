@@ -608,7 +608,7 @@ func splitFLACEncodedLibrary(value string) (name, version, date string) {
 			continue
 		}
 		name = "libFLAC"
-		if i+1 < len(parts) && !(len(parts[i+1]) == 8 && isAllDigits(parts[i+1])) {
+		if i+1 < len(parts) {
 			version = parts[i+1]
 		}
 		for j := i + 1; j < len(parts); j++ {

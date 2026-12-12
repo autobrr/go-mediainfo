@@ -5,6 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -939,6 +942,126 @@ func TestParseMatroskaWildcardTrackUID(t *testing.T) {
 				t.Errorf("wildcard tag leaked into General: %q", got)
 			}
 		})
+	}
+}
+
+func TestParseMatroskaWildcardTrackUIDMixedFields(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		wildcard bool
+	}{
+		{"empty targets stay in General", false},
+		{"explicit zero routes all fields to every track", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var targets []byte
+			if tt.wildcard {
+				targets = buildMatroskaElement(mkvIDTagTrackUID, []byte{0})
+			}
+			body := slices.Concat(
+				buildMatroskaElement(mkvIDTagTargets, targets),
+				buildMatroskaSimpleTag("TITLE", "Global title"),
+				buildMatroskaSimpleTag("ENCODER", "GlobalTool"),
+				buildMatroskaSimpleTag("ENCODER_SETTINGS", "mode=1"),
+				buildMatroskaSimpleTag("COMMENT", "hello"),
+			)
+			segment := slices.Concat(
+				buildMatroskaElement(mkvIDInfo, append(
+					buildMatroskaElement(mkvIDTimecodeScale, []byte{0x0F, 0x42, 0x40}),
+					buildMatroskaElement(mkvIDMuxingApp, []byte("Lavf60.3.100"))...,
+				)),
+				buildMatroskaAudioTracks(7, 8),
+				buildMatroskaElement(mkvIDTags, buildMatroskaElement(mkvIDTag, body)),
+			)
+			path := filepath.Join(t.TempDir(), "mixed.mkv")
+			if err := os.WriteFile(path, append(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaElement(mkvIDSegment, segment)...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope struct {
+				Media struct{ Track []map[string]any }
+			}
+			if err := json.Unmarshal([]byte(RenderJSON([]Report{report})), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			general, audioTracks := envelope.Media.Track[0], envelope.Media.Track[1:]
+			if len(audioTracks) != 2 {
+				t.Fatalf("audio track count = %d, want 2", len(audioTracks))
+			}
+			if !tt.wildcard {
+				if general["Title"] != "Global title" || general["Encoded_Library"] != "Lavf60.3.100 / GlobalTool" || general["Encoded_Library_Settings"] != "mode=1" || general["Comment"] != "hello" {
+					t.Fatalf("General = %#v", general)
+				}
+				for i, tr := range audioTracks {
+					if tr["Title"] != nil || tr["Encoded_Library"] != nil || tr["Encoded_Library_Settings"] != nil || tr["extra"] != nil {
+						t.Errorf("audio[%d] unexpectedly inherited General tag: %#v", i, tr)
+					}
+				}
+				return
+			}
+			if general["Encoded_Library"] != "Lavf60.3.100" || general["Title"] != nil || general["Comment"] != nil || general["Encoded_Library_Settings"] != nil {
+				t.Fatalf("wildcard tag leaked into General: %#v", general)
+			}
+			for i, tr := range audioTracks {
+				extra, _ := tr["extra"].(map[string]any)
+				if tr["Title"] != "Global title" || tr["Encoded_Library"] != "GlobalTool" || tr["Encoded_Library_Settings"] != "mode=1" || extra["Comment"] != "hello" {
+					t.Errorf("audio[%d] = %#v", i, tr)
+				}
+			}
+			text := RenderText([]Report{report})
+			raw := RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"})
+			if strings.Count(text, padRight("Writing library", textLabelWidth)+": GlobalTool") != 2 || strings.Count(text, padRight("Comment", textLabelWidth)+": hello") != 2 || strings.Contains(text, "Global title") {
+				t.Errorf("friendly text mismatch:\n%s", text)
+			}
+			if strings.Count(raw, padRawTextLabel("Title", 33)+": Global title") != 2 {
+				t.Errorf("raw text missing track Title rows:\n%s", raw)
+			}
+		})
+	}
+}
+
+func TestParseMatroskaDurationlessInfoRecoversTimingAndLibrary(t *testing.T) {
+	infoBody := slices.Concat(
+		buildMatroskaElement(mkvIDTimecodeScale, []byte{0x0F, 0x42, 0x40}),
+		buildMatroskaElement(mkvIDMuxingApp, []byte("Lavf55.0.100")),
+		buildMatroskaElement(mkvIDWritingApp, []byte("Lavf55.0.100")),
+	)
+	entry := slices.Concat(
+		buildMatroskaElement(mkvIDTrackNumber, []byte{1}),
+		buildMatroskaElement(mkvIDTrackUID, []byte{1}),
+		buildMatroskaElement(mkvIDTrackType, []byte{1}),
+		buildMatroskaElement(mkvIDCodecID, []byte("V_VP8")),
+		buildMatroskaElement(mkvIDDefaultDuration, []byte{0x00, 0xFE, 0x50, 0x2A}),
+		buildMatroskaVideoSettings(64, 64),
+	)
+	cluster := buildMatroskaElement(mkvIDTimecode, []byte{0})
+	for i := range 3 {
+		pts := int16(i * 17)
+		cluster = append(cluster, buildMatroskaElement(mkvIDSimpleBlock, []byte{0x81, byte(pts >> 8), byte(pts), 0x80, 0x10, 0x00, 0x00})...)
+	}
+	segment := slices.Concat(
+		buildMatroskaElement(mkvIDInfo, infoBody),
+		buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, entry)),
+		buildMatroskaElement(mkvIDCluster, cluster),
+	)
+	path := filepath.Join(t.TempDir(), "durationless-vp8.mkv")
+	if err := os.WriteFile(path, append(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaElement(mkvIDSegment, segment)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	general := renderedJSONTrack(t, []Report{report}, StreamGeneral)
+	video := renderedJSONTrack(t, []Report{report}, StreamVideo)
+	if general["Encoded_Library"] != "Lavf55.0.100" || general["Encoded_Application"] != "Lavf55.0.100" {
+		t.Fatalf("General encoder fields = %#v", general)
+	}
+	if general["FrameCount"] != "3" || video["FrameCount"] != "3" || video["Duration"] == nil {
+		t.Fatalf("durationless VP8 timing not recovered: general=%#v video=%#v", general, video)
 	}
 }
 

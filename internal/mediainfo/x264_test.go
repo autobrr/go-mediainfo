@@ -25,6 +25,39 @@ func TestFindX264InfoAnnexBUsesSEIPayloadBoundary(t *testing.T) {
 	}
 }
 
+func TestFindX264InfoSEIPayloadPreservesVersionPadding(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, wantLibrary, wantVersion, wantSettings string
+	}{
+		{
+			name:        "without options",
+			text:        "x264 - core 164 r3107 encoded by tool          ",
+			wantLibrary: "x264 - core 164 r3107 encoded by tool          ",
+			wantVersion: "core 164 r3107 encoded by tool          ",
+		},
+		{
+			name:         "before options",
+			text:         "x264 - core 164 r3107 encoded by tool          - options: cabac=1",
+			wantLibrary:  "x264 - core 164 r3107 encoded by tool         ",
+			wantVersion:  "core 164 r3107 encoded by tool         ",
+			wantSettings: "cabac=1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := append(append([]byte{}, x264SEIUUIDHigh[:]...), make([]byte, 8)...)
+			payload = append(append(payload, tc.text...), 0)
+			library, settings := findX264InfoSEIPayload(payload)
+			if library != tc.wantLibrary || settings != tc.wantSettings {
+				t.Fatalf("library=%q settings=%q; want %q, %q", library, settings, tc.wantLibrary, tc.wantSettings)
+			}
+			parsed := avcEncoderLibrary(library)
+			if parsed.name != "x264" || parsed.version != tc.wantVersion {
+				t.Fatalf("avcEncoderLibrary = (%q, %q); want (\"x264\", %q)", parsed.name, parsed.version, tc.wantVersion)
+			}
+		})
+	}
+}
+
 func TestScanAVCEncoderLengthPrefixedValidatesNALType(t *testing.T) {
 	frame := func(nal []byte) []byte {
 		framed := make([]byte, 4, len(nal)+4)
@@ -117,12 +150,13 @@ func TestMP4AVCProbeResolvesEncoderEvidenceAcrossSamples(t *testing.T) {
 }
 
 func TestFindX264InfoSEIPayloadRejectsUnknownUUIDAndEmbeddedNull(t *testing.T) {
-	text := []byte("x264 - core 164 - options: crf=18.0")
-	unknown := append(make([]byte, 16), text...)
-	if library, settings := findX264InfoSEIPayload(unknown); library != "" || settings != "" {
-		t.Fatalf("unknown UUID accepted: library %q settings %q", library, settings)
+	for _, text := range []string{"x264 - core 164 - options: crf=18.0", "BiliBili H264 Encoder v2.0"} {
+		unknown := append(make([]byte, 16), text...)
+		if library, settings := findX264InfoSEIPayload(unknown); library != "" || settings != "" {
+			t.Fatalf("unknown UUID accepted %q: library %q settings %q", text, library, settings)
+		}
 	}
-	malformed := append(append(append([]byte{}, x264SEIUUIDHigh[:]...), make([]byte, 8)...), text...)
+	malformed := append(append(append([]byte{}, x264SEIUUIDHigh[:]...), make([]byte, 8)...), "x264 - core 164 - options: crf=18.0"...)
 	malformed = append(malformed, 0, 'x')
 	if library, settings := findX264InfoSEIPayload(malformed); library != "" || settings != "" {
 		t.Fatalf("embedded null accepted: library %q settings %q", library, settings)
@@ -132,6 +166,7 @@ func TestFindX264InfoSEIPayloadRejectsUnknownUUIDAndEmbeddedNull(t *testing.T) {
 func TestFindX264InfoSEIPayloadAcceptsGenericEncoderUnderRecognizedUUID(t *testing.T) {
 	for _, tc := range []struct{ text, library, settings string }{
 		{"Zencoder Video Encoding System", "Zencoder Video Encoding System", ""},
+		{"BiliBili H264 Encoder v2.0", "BiliBili H264 Encoder v2.0", ""},
 		{"CustomTool - x264 - core 129 - options: wpp=1", "CustomTool", "wpp=1"},
 		{"x264pro - Adobe Exporter - x264 - core 129", "x264pro - Adobe Exporter", ""},
 	} {
@@ -140,6 +175,9 @@ func TestFindX264InfoSEIPayloadAcceptsGenericEncoderUnderRecognizedUUID(t *testi
 		library, settings := findX264InfoSEIPayload(payload)
 		if library != tc.library || settings != tc.settings {
 			t.Errorf("generic encoder %q = %q, %q", tc.text, library, settings)
+		}
+		if parsed := avcEncoderLibrary(library); parsed.name != tc.library || parsed.version != "" {
+			t.Errorf("generic encoder %q components = (%q, %q)", tc.text, parsed.name, parsed.version)
 		}
 	}
 }

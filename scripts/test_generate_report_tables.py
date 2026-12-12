@@ -21,7 +21,11 @@ class ReportTableSourceIdentityTests(unittest.TestCase):
         self.generator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.generator)
         self.generator.DEST = self.output
-        resources = {"Language/DefaultLanguage.csv": "Format;Format\nLanguage_en-us;English (United States)\nLanguage_en;English\n", "DataBase/Format.csv": "Example;;;;;Description\n"}
+        resources = {
+            "Language/DefaultLanguage.csv": "Format;Format\nLanguage_en-us;English (United States)\nLanguage_en;English\n",
+            "DataBase/Format.csv": "Example;;;;;Description\n",
+            "DataBase/Library_VorbisCom.csv": "Main source;example;\nXiph.Org libVorbis I 20020717;1.0;2002-07-17\n",
+        }
         for kind in self.generator.KINDS:
             resources[f"Stream/{kind}.csv"] = "Format;;;Y YTY\n"
         for namespace, kinds in (("Matroska", ("Audio", "Video", "Text")), ("Riff", ("Audio", "Video", "Text")), ("Mpeg4", ("General", "Audio", "Video", "Text", "Other"))):
@@ -58,6 +62,7 @@ class ReportTableSourceIdentityTests(unittest.TestCase):
         self.generator.generate(self.root, "23.04", self.revision)
         manifest = (self.output / "23.04-sources.txt").read_text(encoding="utf-8")
         self.assertEqual(manifest.splitlines()[0], "MediaInfoLib v23.04: " + self.revision)
+        self.assertIn("  Source/Resource/Text/DataBase/Library_VorbisCom.csv", manifest)
         self.assertEqual((self.output / "23.04-languages.tsv").read_text(encoding="utf-8"), "en\tEnglish\nen-us\tEnglish (United States)\n")
         self.assertEqual((self.output / "23.04-language-aliases.tsv").read_text(encoding="utf-8"), "eng\ten\nscc\tsr\n")
 

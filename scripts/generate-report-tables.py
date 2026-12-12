@@ -78,6 +78,7 @@ def generate(root, version, revision):
                     row += [""] * 4
                     rows.append("\t".join((namespace, kind, row[0], row[1], row[2], row[3])))
         (DEST / f"{version}-codecs.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+        source_bytes(base + "DataBase/Library_VorbisCom.csv")
     (DEST / f"{version}-sources.txt").write_text("\n".join(manifest) + "\n", encoding="utf-8", newline="\n")
     (DEST / f"{version}-License.html").write_text("\n".join(line.rstrip() for line in (root / "License.html").read_text(encoding="utf-8").splitlines()) + "\n", encoding="utf-8", newline="\n")
 

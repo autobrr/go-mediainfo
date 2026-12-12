@@ -269,11 +269,27 @@ func TestMatroskaWritingApplicationRawSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"})
-	assertMatroskaTextRow(t, raw, "Encoded_Application/String", app)
+	for _, rebuild := range []bool{false, true} {
+		if rebuild {
+			report.General.Fields = append(report.General.Fields, Field{Name: "Comment", Value: "public edit"})
+		}
+		raw := RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"})
+		assertMatroskaTextRow(t, raw, "Encoded_Application/String", app)
+	}
 	if got := RenderJSON([]Report{report}); !strings.Contains(got, `"Encoded_Application_Version":"89.0"`) {
 		t.Fatalf("missing split application version: %s", got)
 	}
+
+	// Non-Matroska containers also read Encoded_Application directly in raw text
+	// without a format check in the renderer.
+	mp4General := Stream{Kind: StreamGeneral}
+	replaceCanonicalSeedFill(&mp4General, "Format", "MPEG-4", "Format", "MPEG-4")
+	replaceCanonicalSeedFill(&mp4General, "Encoded_Application", "DVDFab v12.0", "Writing application", "DVDFab v12.0")
+	replaceCanonicalSeedFill(&mp4General, "Encoded_Application_Name", "DVDFab", "", "")
+	replaceCanonicalSeedFill(&mp4General, "Encoded_Application_Version", "12.0", "", "")
+	mp4Report := Report{General: mp4General}
+	attachCanonicalStore(&mp4Report)
+	assertMatroskaTextRow(t, RenderTextWithOptions([]Report{mp4Report}, TextRenderOptions{Language: "raw"}), "Encoded_Application/String", "DVDFab v12.0")
 }
 
 func writeMatroskaEncoderFixture(t *testing.T, muxingApp string, tags ...[]byte) string {

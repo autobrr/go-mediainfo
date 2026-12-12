@@ -119,7 +119,9 @@ func hasVorbisVendorDateSuffix(vendor string) bool {
 }
 
 // Source: MediaInfoLib v23.04 (dd3501560d777cd18d274254c6d3bd1c6d72b432),
-// Source/Resource/Text/DataBase/Library_VorbisCom.csv.
+// Source/Resource/Text/DataBase/Library_VorbisCom.csv
+// (SHA-256: 52b56058110dec78f2d7ebd84b9dbdea9783dbc98c1aa975f7dd698b813b707d,
+// recorded in report_tables/23.04-sources.txt).
 // License: report_tables/23.04-License.html.
 const vorbisLibraryCSV = `Xiphophorus libVorbis I 20000508;1.0 Beta 1/2;2000-05-08
 Xiphophorus libVorbis I 20001031;1.0 Beta 3;2000-10-31
