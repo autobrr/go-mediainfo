@@ -446,7 +446,7 @@ func TestOggUnsignedIDAndTheoraRatePresentation(t *testing.T) {
 		if !strings.Contains(friendly, formatID(uint64(serial))) || !strings.Contains(friendly, "30.000 FPS") {
 			t.Fatalf("Ogg presentation: %s", friendly)
 		}
-		for _, label := range []string{"Frame count", "FrameCount", "Pixel aspect ratio", "PixelAspectRatio"} {
+		for _, label := range []string{"Frame count", "FrameCount", "PixelAspectRatio"} {
 			if strings.Contains(friendly, label) {
 				t.Errorf("Theora friendly output exposes %q", label)
 			}

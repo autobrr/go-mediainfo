@@ -10,7 +10,7 @@ import (
 // friendlyReportValue formats established facts without changing their selection
 // or deriving codec timing from a rounded display string.
 func friendlyReportValue(kind StreamKind, identity, display string, values map[string]string, totalSize int64, version reportTableVersion) string {
-	value := values[identity]
+	value, present := values[identity]
 	switch identity {
 	case "Language":
 		if value != "" {
@@ -84,6 +84,28 @@ func friendlyReportValue(kind StreamKind, identity, display string, values map[s
 		if name != "" {
 			return name
 		}
+	case "Width_Original", "Height_Original":
+		if px, err := strconv.ParseUint(value, 10, 64); err == nil && px > 0 {
+			return formatPixels(px)
+		}
+		return display
+	case "PixelAspectRatio":
+		if kind == StreamVideo && present {
+			return value
+		}
+	case "DisplayAspectRatio", "DisplayAspectRatio_Original":
+		if formatted := formatDisplayAspectRatioString(value); formatted != "" {
+			return formatted
+		}
+		if formatted := formatDisplayAspectRatioString(display); formatted != "" {
+			return formatted
+		}
+		if _, ok := parseRatioFloat(display); ok {
+			return display
+		}
+		return ""
+	case "Rotation":
+		return formatRotationString(firstNonEmpty(value, strings.TrimSuffix(display, "°")))
 	case "Format_Settings_RefFrames":
 		if count, err := strconv.Atoi(value); err == nil {
 			return formatReferenceFrames(count)

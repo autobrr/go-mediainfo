@@ -143,6 +143,8 @@ func buildJSONStreamFields(stream Stream, order int, typeOrder int, containerFor
 	fields = normalizeContainerComputedJSON(stream.Kind, fields, containerFormat, stream.JSONPreserveDisplayAR)
 	if !stream.JSONSkipComputed {
 		fields = append(fields, buildJSONComputedFields(stream.Kind, fields, containerFormat, stream.JSONSkipFrameRateRatio, stream.mkvOmitDerivedFLACLayout)...)
+	} else if stream.legacyRecomputePAR {
+		fields = append(fields, buildJSONComputedVideoPAR(stream.Kind, fields)...)
 	}
 	return sortJSONFieldsForContainer(stream.Kind, fields, containerFormat)
 }
@@ -150,31 +152,15 @@ func buildJSONStreamFields(stream Stream, order int, typeOrder int, containerFor
 func normalizeContainerComputedJSON(kind StreamKind, fields []jsonKV, containerFormat string, preserveDisplayAspect ...bool) []jsonKV {
 	preserveMatroskaDisplayAspect := len(preserveDisplayAspect) > 0 && preserveDisplayAspect[0]
 	if kind == StreamVideo && strings.EqualFold(containerFormat, "Matroska") {
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
+		width := jsonFieldFloat(fields, "Width")
+		height := jsonFieldFloat(fields, "Height")
 		if width > 0 && height > 0 {
-			pixelAspect, _ := strconv.ParseFloat(jsonFieldValue(fields, "PixelAspectRatio"), 64)
+			pixelAspect := jsonFieldFloat(fields, "PixelAspectRatio")
 			if pixelAspect <= 0 {
 				pixelAspect = 1
 			}
-			// Official mediainfo JSON reports the numeric ratio even when the text field snaps to a common value.
-			isAVCOrHEVC := jsonFieldValue(fields, "Format") == "AVC" || jsonFieldValue(fields, "Format") == "HEVC"
-			preserveActiveFormatRatio := jsonFieldValue(fields, "ActiveFormatDescription") != ""
-			displayAspect, _ := strconv.ParseFloat(jsonFieldValue(fields, "DisplayAspectRatio"), 64)
-			preserveContainerRatio := jsonFieldValue(fields, "Format") == "HEVC" && displayAspect > 0 && math.Abs(displayAspect-width/height) >= 0.003
-			if preserveMatroskaDisplayAspect || preserveActiveFormatRatio || preserveContainerRatio && math.Abs(pixelAspect-1) < 0.0005 {
-				return fields
-			}
-			if isAVCOrHEVC && math.Abs(pixelAspect-1) < 0.005 {
-				fields = setJSONField(fields, "PixelAspectRatio", "1.000")
-				fields = setJSONField(fields, "DisplayAspectRatio", formatJSONFloat(width/height))
-				return fields
-			}
-			computedDisplayAspect := (width / height) * pixelAspect
-			if displayAspect > 0 && math.Abs(displayAspect-computedDisplayAspect) < 0.001 {
-				return fields
-			}
-			if preserveContainerRatio {
+			displayAspect := jsonFieldFloat(fields, "DisplayAspectRatio")
+			if preserveMatroskaDisplayAspect || displayAspect > 0 {
 				return fields
 			}
 			if jsonFieldValue(fields, "Format") == "MPEG Video" && width == 720 && height == 576 && math.Abs(pixelAspect-1.067) < 0.0005 {
@@ -187,17 +173,14 @@ func normalizeContainerComputedJSON(kind StreamKind, fields []jsonKV, containerF
 		}
 	}
 	if kind == StreamVideo && (strings.EqualFold(containerFormat, "MPEG-4") || strings.EqualFold(containerFormat, "QuickTime")) {
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
-		par, _ := strconv.ParseFloat(jsonFieldValue(fields, "PixelAspectRatio"), 64)
-		if width > 0 && height > 0 && par > 0 && math.Abs(par-1.0) > 0.0005 {
-			dar := (width / height) * par
-			fields = setJSONField(fields, "DisplayAspectRatio", formatJSONFloat(dar))
-			// Some streams have a non-1:1 SAR in the bitstream; when we know the exact ratio we
-			// will emit DisplayAspectRatio_Original from the codec parser. Keep a fallback here.
-			if jsonFieldValue(fields, "DisplayAspectRatio_Original") == "" {
-				fields = setJSONField(fields, "DisplayAspectRatio_Original", formatJSONFloatTrunc(dar))
-			}
+		if jsonFieldValue(fields, "DisplayAspectRatio") != "" {
+			return fields
+		}
+		width := jsonFieldFloat(fields, "Width")
+		height := jsonFieldFloat(fields, "Height")
+		par := jsonFieldFloat(fields, "PixelAspectRatio")
+		if width > 0 && height > 0 && par > 0 {
+			fields = setJSONField(fields, "DisplayAspectRatio", formatJSONFloat((width/height)*par))
 		}
 	}
 	return fields
@@ -348,11 +331,27 @@ func mapStreamFieldsToJSON(kind StreamKind, fields []Field, version reportTableV
 			out = append(out, jsonKV{Key: "FrameRate_Mode", Val: mapFrameRateMode(field.Value)})
 		case "Width":
 			out = append(out, jsonKV{Key: "Width", Val: extractLeadingNumber(field.Value)})
+		case "Original width":
+			out = append(out, jsonKV{Key: "Width_Original", Val: extractLeadingNumber(field.Value)})
 		case "Height":
 			out = append(out, jsonKV{Key: "Height", Val: extractLeadingNumber(field.Value)})
+		case "Original height":
+			out = append(out, jsonKV{Key: "Height_Original", Val: extractLeadingNumber(field.Value)})
+		case "Pixel aspect ratio":
+			if value, ok := parseFloatValue(field.Value); ok && value > 0 {
+				out = append(out, jsonKV{Key: "PixelAspectRatio", Val: formatJSONFloat(value)})
+			}
 		case "Display aspect ratio":
 			if value, ok := parseRatioFloat(field.Value); ok {
 				out = append(out, jsonKV{Key: "DisplayAspectRatio", Val: formatJSONFloat(value)})
+			}
+		case "Original display aspect ratio":
+			if value, ok := parseRatioFloat(field.Value); ok {
+				out = append(out, jsonKV{Key: "DisplayAspectRatio_Original", Val: formatJSONFloat(value)})
+			}
+		case "Rotation":
+			if value, ok := parseFloatValue(strings.TrimSuffix(strings.TrimSpace(field.Value), "°")); ok {
+				out = append(out, jsonKV{Key: "Rotation", Val: formatJSONFloat(value)})
 			}
 		case "Chroma subsampling":
 			value := field.Value
@@ -549,27 +548,44 @@ func buildJSONComputedFields(kind StreamKind, fields []jsonKV, containerFormat s
 		}
 	}
 
-	if kind == StreamVideo {
-		width, _ := strconv.ParseFloat(jsonFieldValue(fields, "Width"), 64)
-		height, _ := strconv.ParseFloat(jsonFieldValue(fields, "Height"), 64)
-		if width > 0 && height > 0 {
-			if jsonFieldValue(fields, "Sampled_Width") == "" {
-				out = append(out, jsonKV{Key: "Sampled_Width", Val: trimFloat(width)})
-			}
-			if jsonFieldValue(fields, "Sampled_Height") == "" {
-				out = append(out, jsonKV{Key: "Sampled_Height", Val: trimFloat(height)})
-			}
-			if jsonFieldValue(fields, "PixelAspectRatio") == "" {
-				displayAspect, err := strconv.ParseFloat(jsonFieldValue(fields, "DisplayAspectRatio"), 64)
-				if err == nil && displayAspect > 0 {
-					pixelAspect := displayAspect / (width / height)
-					out = append(out, jsonKV{Key: "PixelAspectRatio", Val: formatJSONFloat(pixelAspect)})
-				}
-			}
-		}
-	}
+	out = append(out, buildJSONComputedVideoPAR(kind, fields)...)
 
 	return out
+}
+
+func buildJSONComputedVideoPAR(kind StreamKind, fields []jsonKV) []jsonKV {
+	if kind != StreamVideo || slices.ContainsFunc(fields, func(f jsonKV) bool { return f.Key == "PixelAspectRatio" }) {
+		return nil
+	}
+	width := jsonFieldFloat(fields, "Width")
+	height := jsonFieldFloat(fields, "Height")
+	displayAspect := jsonFieldFloat(fields, "DisplayAspectRatio")
+	if width > 0 && height > 0 && displayAspect > 0 {
+		return []jsonKV{{Key: "PixelAspectRatio", Val: formatJSONFloat(displayAspect / (width / height))}}
+	}
+	return nil
+}
+
+func jsonFieldFloat(fields []jsonKV, key string) float64 {
+	for _, field := range fields {
+		if field.Key != key {
+			continue
+		}
+		text := field.Val
+		if field.Raw {
+			node, err := parseStructuredNode(field.Val)
+			if err != nil || (node.Kind != structuredString && node.Kind != structuredNumber) {
+				return 0
+			}
+			text = node.Text
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0
+		}
+		return value
+	}
+	return 0
 }
 
 func jsonFieldValue(fields []jsonKV, key string) string {

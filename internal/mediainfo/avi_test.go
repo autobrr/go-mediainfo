@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +56,11 @@ func TestParseAVIIndex(t *testing.T) {
 	}
 	if streams[0].packetCount != 1 || streams[1].packetCount != 1 {
 		t.Fatalf("unexpected packet counts: video=%d audio=%d", streams[0].packetCount, streams[1].packetCount)
+	}
+
+	video := &aviStream{index: 1, kind: StreamVideo}
+	if ok, _ := parseAVIIndex(entry("01dc", 1200), []*aviStream{nil, video}); !ok || video.bytes != 1200 || video.length != 1 {
+		t.Fatalf("video after unsupported stream: ok=%v bytes=%d frames=%d", ok, video.bytes, video.length)
 	}
 }
 
@@ -199,4 +207,91 @@ func TestAVITruncatedChunkExtraUsesDeclaredBoundary(t *testing.T) {
 	if got := structuredNodeText(*extra); got != want {
 		t.Fatalf("truncation metadata = %s, want %s", got, want)
 	}
+}
+
+func TestAVIRawDensityRetainsFullPrecisionFrameRate(t *testing.T) {
+	// Construct a minimal AVI with 853x480 DIB video, 12 frames at 372827025/16777216 (~22.222222) fps,
+	// and 14,745,600 payload bytes in idx1: full-precision density is 24.009, while 3-decimal 22.222 gives 24.010.
+	chunk := func(id string, body []byte) []byte {
+		var out bytes.Buffer
+		out.WriteString(id)
+		_ = binary.Write(&out, binary.LittleEndian, uint32(len(body)))
+		out.Write(body)
+		if len(body)%2 == 1 {
+			out.WriteByte(0)
+		}
+		return out.Bytes()
+	}
+	list := func(kind string, body []byte) []byte {
+		return chunk("LIST", append([]byte(kind), body...))
+	}
+	avih := make([]byte, 56)
+	binary.LittleEndian.PutUint32(avih[0:4], 45000) // us per frame
+	binary.LittleEndian.PutUint32(avih[16:20], 12)
+	binary.LittleEndian.PutUint32(avih[24:28], 1)
+	binary.LittleEndian.PutUint32(avih[32:36], 853)
+	binary.LittleEndian.PutUint32(avih[36:40], 480)
+
+	strh := make([]byte, 56)
+	copy(strh[0:4], "vids")
+	copy(strh[4:8], "DIB ")
+	binary.LittleEndian.PutUint32(strh[20:24], 16777216)  // scale
+	binary.LittleEndian.PutUint32(strh[24:28], 372827025) // rate
+	binary.LittleEndian.PutUint32(strh[32:36], 12)        // length
+
+	strf := make([]byte, 40)
+	binary.LittleEndian.PutUint32(strf[0:4], 40)
+	binary.LittleEndian.PutUint32(strf[4:8], 853)
+	binary.LittleEndian.PutUint32(strf[8:12], 480)
+	binary.LittleEndian.PutUint16(strf[12:14], 1)
+	binary.LittleEndian.PutUint16(strf[14:16], 24)
+
+	var idx1 bytes.Buffer
+	for range 12 {
+		entry := make([]byte, 16)
+		copy(entry[0:4], "00db")
+		binary.LittleEndian.PutUint32(entry[12:16], 1228800) // 12 * 1,228,800 = 14,745,600
+		idx1.Write(entry)
+	}
+
+	hdrl := list("hdrl", append(chunk("avih", avih), list("strl", append(chunk("strh", strh), chunk("strf", strf)...))...))
+	movi := list("movi", chunk("00db", make([]byte, 16)))
+	riffBody := append([]byte("AVI "), hdrl...)
+	riffBody = append(riffBody, movi...)
+	riffBody = append(riffBody, chunk("idx1", idx1.Bytes())...)
+	data := chunk("RIFF", riffBody)
+
+	path := filepath.Join(t.TempDir(), "rational-fps.avi")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(label string, r Report) {
+		t.Helper()
+		friendly := normalizeText(RenderText([]Report{r}))
+		raw := normalizeText(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}))
+		csv := RenderCSV([]Report{r})
+		html := RenderHTML([]Report{r})
+		if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": 24.009\n"; !strings.Contains(friendly, want) {
+			t.Errorf("%s friendly text missing %q:\n%s", label, want, friendly)
+		}
+		if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 24.009\n"; !strings.Contains(raw, want) {
+			t.Errorf("%s raw text missing %q:\n%s", label, want, raw)
+		}
+		if !strings.Contains(csv, "Bits/(Pixel*Frame),24.009\n") {
+			t.Errorf("%s CSV missing 24.009:\n%s", label, csv)
+		}
+		if !strings.Contains(html, "<td>Bits/(Pixel*Frame)</td><td>24.009</td>") {
+			t.Errorf("%s HTML missing 24.009:\n%s", label, html)
+		}
+	}
+	check("canonical", report)
+
+	edited := report
+	edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+	edited.Streams[0].Fields = append(edited.Streams[0].Fields, Field{Name: "Title", Value: "Edited"})
+	check("legacy-rebuild", edited)
 }

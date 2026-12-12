@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-10-21.
 
+[ADR 0003](0003-visible-video-pixel-aspect-ratio.md) makes one exception to
+decision 3: text output shows the Video pixel aspect ratio.
+
 ## Context
 
 Issue #248 adopts official MediaInfo v26.10 for all DVD output, not only

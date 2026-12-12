@@ -206,7 +206,19 @@ type av1SequenceInfo struct {
 	colorPrimaries          string
 	transferCharacteristics string
 	matrixCoefficients      string
+	// maxWidth and maxHeight stay zero when the sequence uses features that
+	// av1FrameUsesSequenceSize does not support.
+	maxWidth           uint64
+	maxHeight          uint64
+	reducedStill       bool
+	screenContentTools uint64
+	integerMV          uint64
+	frameIDBits        int
+	orderHintBits      int
 }
+
+// av1SelectPerFrame is SELECT_SCREEN_CONTENT_TOOLS and SELECT_INTEGER_MV.
+const av1SelectPerFrame = 2
 
 // matroskaVideoProbe accumulates optional video metadata across bounded
 // Matroska frame samples.
@@ -222,6 +234,8 @@ type matroskaVideoProbe struct {
 	vp9Seen       bool
 	av1           av1SequenceInfo
 	av1Seen       bool
+	av1FrameSeen  bool
+	av1Sampled    bool
 	headerStrip   []byte
 	writingLib    string
 	encoding      string
@@ -1135,7 +1149,7 @@ func videoProbeNeedsSample(probe *matroskaVideoProbe) bool {
 	case "VP9":
 		return !probe.vp9Seen
 	case "AV1":
-		return !probe.av1Seen
+		return !probe.av1FrameSeen
 	default:
 		return false
 	}
@@ -2214,12 +2228,7 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 				replaceCanonicalSeedText(stream, "Scan type, store method", method)
 			}
 			if probe.activeFormat > 0 {
-				activeFormat := strconv.Itoa(probe.activeFormat)
-				replaceCanonicalSeedFill(stream, "ActiveFormatDescription", activeFormat, "", "")
-				if probe.activeFormat == 8 && matroskaAFD8MatchesCinemaGeometry(*stream) {
-					replaceCanonicalSeedFill(stream, "PixelAspectRatio", "0.999", "", "")
-					replaceCanonicalSeedFill(stream, "DisplayAspectRatio", "2.350", "", "")
-				}
+				replaceCanonicalSeedFill(stream, "ActiveFormatDescription", strconv.Itoa(probe.activeFormat), "", "")
 			}
 			avcEncoderLibrary(probe.writingLib).replace(stream)
 			if probe.encoding != "" {
@@ -2275,6 +2284,10 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 			applyMatroskaProbedColor(stream, probe.av1.descriptionPresent, probe.av1.colorRange, probe.av1.colorPrimaries, probe.av1.transferCharacteristics, probe.av1.matrixCoefficients)
 			if probe.av1.filmGrainPresent {
 				replaceCanonicalSeedText(stream, "Format settings", "Film Grain Synthesis")
+			}
+			if probe.av1Sampled {
+				replaceCanonicalSeedFill(stream, "Sampled_Width", strconv.FormatUint(probe.av1.maxWidth, 10), "", "")
+				replaceCanonicalSeedFill(stream, "Sampled_Height", strconv.FormatUint(probe.av1.maxHeight, 10), "", "")
 			}
 		}
 		if probe.codec == "HEVC" {
@@ -2499,12 +2512,56 @@ func repeatMatroskaValue(value string, count int) string {
 	return strings.Join(values, " / ")
 }
 
+// applyMatroskaInBandVideoGeometry re-resolves geometry from one in-band SPS
+// and the retained container declaration.
+func applyMatroskaInBandVideoGeometry(stream *Stream, sps h264SPSInfo) {
+	if stream == nil || (sps.Width == 0 && sps.Height == 0) {
+		return
+	}
+	geo := resolveMatroskaVideoGeometry(matroskaVideoCanonicalFacts{video: stream.mkvVideoInfo, sps: sps})
+	dimsChanged := matroskaStreamScalar(*stream, "Width") != formatUintIfPositive(geo.width) ||
+		matroskaStreamScalar(*stream, "Height") != formatUintIfPositive(geo.height) ||
+		matroskaStreamScalar(*stream, "Stored_Width") != formatUintIfPositive(geo.storedWidth) ||
+		matroskaStreamScalar(*stream, "Stored_Height") != formatUintIfPositive(geo.storedHeight)
+	for _, row := range []mp4GeometryRow{
+		{"Width", formatUintIfPositive(geo.width), "Width", formatPixels(geo.width)},
+		{"Height", formatUintIfPositive(geo.height), "Height", formatPixels(geo.height)},
+		{"Sampled_Width", formatUintIfPositive(geo.sampledWidth), "", ""},
+		{"Sampled_Height", formatUintIfPositive(geo.sampledHeight), "", ""},
+		{"Stored_Width", formatUintIfPositive(geo.storedWidth), "", ""},
+		{"Stored_Height", formatUintIfPositive(geo.storedHeight), "", ""},
+		{"PixelAspectRatio", geo.par, "", ""},
+		{"PixelAspectRatio_Original", geo.parOriginal, "", ""},
+		{"DisplayAspectRatio", geo.dar, "Display aspect ratio", formatDisplayAspectRatioString(geo.dar)},
+		{"DisplayAspectRatio_Original", geo.darOriginal, "Original display aspect ratio", formatDisplayAspectRatioString(geo.darOriginal)},
+	} {
+		if row.raw != "" {
+			replaceCanonicalSeedFill(stream, row.name, row.raw, row.label, row.display)
+		} else {
+			clearCanonicalSeedField(stream, row.name, row.label)
+		}
+	}
+	if dimsChanged {
+		clearCanonicalSeedText(stream, "Bits/(Pixel*Frame)")
+	}
+	if standard := matroskaSPSStandard(sps); standard != "" {
+		replaceCanonicalSeedFill(stream, "Standard", standard, "Standard", standard)
+	} else if matroskaSPSStandard(stream.mkvH264SPS) == "" {
+		if standard := matroskaGeometryStandard(geo.width, geo.height); standard != "" {
+			replaceCanonicalSeedFill(stream, "Standard", standard, "Standard", standard)
+		} else {
+			clearCanonicalSeedField(stream, "Standard", "Standard")
+		}
+	}
+}
+
 // applyMatroskaInBandH264SPS lets a sequence parameter set carried in actual
 // frame data supersede stale or incomplete avcC scan/timing declarations.
 func applyMatroskaInBandH264SPS(stream *Stream, sps h264SPSInfo, scanConflict bool) {
 	if stream == nil || !sps.HasScanType {
 		return
 	}
+	applyMatroskaInBandVideoGeometry(stream, sps)
 	applyMatroskaInBandH264HRD(stream, sps)
 	scanType := "Interlaced"
 	if sps.Progressive {
@@ -2535,6 +2592,7 @@ func applyMatroskaInBandHEVCSPS(stream *Stream, sps h264SPSInfo) {
 	if stream == nil {
 		return
 	}
+	applyMatroskaInBandVideoGeometry(stream, sps)
 	// hvcC profile data is authoritative when present. A valid SPS fills only
 	// missing hvcC components, except a placeholder Main tier without either
 	// profile or level.
@@ -2645,17 +2703,6 @@ func applyMatroskaInBandH264HRD(stream *Stream, sps h264SPSInfo) {
 	replaceCanonicalSeedFill(stream, "BitRate_Maximum", value, "Maximum bit rate", formatBitrate(float64(sps.BitRate)))
 }
 
-// matroskaAFD8MatchesCinemaGeometry limits the legacy AFD=8 parity override to
-// streams whose coded or already-declared display geometry is actually 2.35:1.
-func matroskaAFD8MatchesCinemaGeometry(stream Stream) bool {
-	if display, err := strconv.ParseFloat(matroskaStreamScalar(stream, "DisplayAspectRatio"), 64); err == nil && math.Abs(display-2.35) < 0.01 {
-		return true
-	}
-	width, widthErr := strconv.ParseFloat(matroskaStreamScalar(stream, "Width"), 64)
-	height, heightErr := strconv.ParseFloat(matroskaStreamScalar(stream, "Height"), 64)
-	return widthErr == nil && heightErr == nil && width > 0 && height > 0 && math.Abs(width/height-2.35) < 0.01
-}
-
 // applyMatroskaMPEG2Probe merges finalized MPEG-2 elementary-stream metadata
 // into a Matroska video's canonical projections.
 func applyMatroskaMPEG2Probe(stream *Stream, parser *mpeg2VideoParser) {
@@ -2683,6 +2730,12 @@ func applyMatroskaMPEG2Probe(stream *Stream, parser *mpeg2VideoParser) {
 		return
 	}
 	replaceCanonicalSeedFill(stream, "Format", "MPEG Video", "Format", "MPEG Video")
+	if parsed.Width > 0 {
+		replaceCanonicalSeedFill(stream, "Sampled_Width", strconv.FormatUint(parsed.Width, 10), "", "")
+	}
+	if parsed.Height > 0 {
+		replaceCanonicalSeedFill(stream, "Sampled_Height", strconv.FormatUint(parsed.Height, 10), "", "")
+	}
 	if parsed.Version != "" {
 		replaceCanonicalSeedFill(stream, "Format_Version", strings.TrimPrefix(parsed.Version, "Version "), "Format version", parsed.Version)
 	}
@@ -3282,10 +3335,7 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 		}
 	}
 	if probe.codec == "AV1" {
-		if info, ok := parseAV1SequenceHeaderOBU(payload); ok {
-			probe.av1 = info
-			probe.av1Seen = true
-		}
+		probe.consumeAV1(payload)
 	}
 }
 
@@ -3538,44 +3588,96 @@ func (r *av1BitReader) skipUVLC() bool {
 	return r.skip(leading)
 }
 
-// parseAV1SequenceHeaderOBU locates and decodes a low-overhead AV1 sequence
-// header OBU from one complete Matroska block.
-func parseAV1SequenceHeaderOBU(data []byte) (av1SequenceInfo, bool) {
-	for pos := 0; pos < len(data); {
-		header := data[pos]
+// consumeAV1 reads the sequence header and the first frame after it from one
+// Matroska block. That frame alone decides whether the size is sampled.
+func (probe *matroskaVideoProbe) consumeAV1(data []byte) {
+	for len(data) > 0 && !probe.av1FrameSeen {
+		obuType, obu, rest, ok := nextAV1OBU(data)
+		if ok && obuType == 1 {
+			var info av1SequenceInfo
+			if info, ok = parseAV1SequenceHeader(obu); ok {
+				probe.av1 = info
+				probe.av1Seen = true
+			}
+		}
+		if !ok {
+			// A damaged block can hide the first frame, so stop without a size.
+			probe.av1FrameSeen = probe.av1Seen
+			return
+		}
+		if probe.av1Seen && (obuType == 3 || obuType == 6) { // frame header, frame
+			probe.av1FrameSeen = true
+			probe.av1Sampled = av1FrameUsesSequenceSize(obu, probe.av1)
+		}
+		data = rest
+	}
+}
+
+// nextAV1OBU splits the first low-overhead OBU from non-empty data.
+func nextAV1OBU(data []byte) (obuType byte, payload, rest []byte, ok bool) {
+	if data[0]&0x81 != 0 {
+		return 0, nil, nil, false
+	}
+	header := data[0]
+	pos := 1
+	if header&0x04 != 0 {
 		pos++
-		if header&0x80 != 0 || header&0x01 != 0 {
-			return av1SequenceInfo{}, false
+	}
+	if pos > len(data) {
+		return 0, nil, nil, false
+	}
+	end := len(data)
+	if header&0x02 != 0 {
+		size, used, ok := readAV1LEB128(data[pos:])
+		if !ok || size > uint64(len(data)-pos-used) {
+			return 0, nil, nil, false
 		}
-		obuType := (header >> 3) & 0x0f
-		if header&0x04 != 0 {
-			if pos >= len(data) {
-				return av1SequenceInfo{}, false
-			}
-			pos++
-		}
-		payloadSize := len(data) - pos
-		if header&0x02 != 0 {
-			size, used, ok := readAV1LEB128(data[pos:])
-			if !ok || size > uint64(len(data)-pos-used) {
-				return av1SequenceInfo{}, false
-			}
-			pos += used
-			payloadSize = int(size)
-		}
-		end := pos + payloadSize
-		if end < pos || end > len(data) {
-			return av1SequenceInfo{}, false
-		}
-		if obuType == 1 {
-			return parseAV1SequenceHeader(data[pos:end])
-		}
-		pos = end
-		if header&0x02 == 0 {
-			break
+		pos += used
+		end = pos + int(size)
+	}
+	return header >> 3 & 0x0f, data[pos:end], data[end:], true
+}
+
+// av1FrameUsesSequenceSize reports whether a frame header establishes that the
+// coded frame has the sequence's maximum size. Only a shown key frame without a
+// size override or a separate render size qualifies.
+func av1FrameUsesSequenceSize(data []byte, sequence av1SequenceInfo) bool {
+	if sequence.maxWidth == 0 || sequence.maxHeight == 0 {
+		return false
+	}
+	r := av1BitReader{data: data}
+	if !sequence.reducedStill {
+		// show_existing_frame 0, frame_type KEY_FRAME, show_frame 1
+		if kind, ok := r.read(4); !ok || kind != 1 {
+			return false
 		}
 	}
-	return av1SequenceInfo{}, false
+	if !r.skip(1) { // disable_cdf_update
+		return false
+	}
+	screenContentTools := sequence.screenContentTools
+	if screenContentTools == av1SelectPerFrame {
+		var ok bool
+		if screenContentTools, ok = r.read(1); !ok {
+			return false
+		}
+	}
+	if screenContentTools != 0 && sequence.integerMV == av1SelectPerFrame && !r.skip(1) {
+		return false
+	}
+	if !r.skip(sequence.frameIDBits) {
+		return false
+	}
+	if !sequence.reducedStill {
+		if override, ok := r.read(1); !ok || override != 0 {
+			return false
+		}
+	}
+	if !r.skip(sequence.orderHintBits) {
+		return false
+	}
+	renderDiffers, ok := r.read(1)
+	return ok && renderDiffers == 0
 }
 
 func readAV1LEB128(data []byte) (uint64, int, bool) {
@@ -3605,6 +3707,7 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 	initialDisplayDelayPresent := uint64(0)
 	operatingPoints := uint64(0)
 	hasTiming := false
+	spatialLayers := false
 	if reduced != 0 {
 		if !r.skip(5) {
 			return av1SequenceInfo{}, false
@@ -3646,9 +3749,11 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 		operatingPoints = countMinusOne + 1
 	}
 	for range operatingPoints {
-		if reduced == 0 && !r.skip(12) {
+		idc, ok := r.read(12)
+		if !ok {
 			return av1SequenceInfo{}, false
 		}
+		spatialLayers = spatialLayers || idc>>9 != 0
 		level, ok := r.read(5)
 		if !ok {
 			return av1SequenceInfo{}, false
@@ -3680,18 +3785,38 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 		return av1SequenceInfo{}, false
 	}
 	heightBitsMinusOne, ok := r.read(4)
-	if !ok || !r.skip(int(widthBitsMinusOne)+1) || !r.skip(int(heightBitsMinusOne)+1) {
+	if !ok {
 		return av1SequenceInfo{}, false
 	}
+	maxWidthMinusOne, ok := r.read(int(widthBitsMinusOne) + 1)
+	if !ok {
+		return av1SequenceInfo{}, false
+	}
+	maxHeightMinusOne, ok := r.read(int(heightBitsMinusOne) + 1)
+	if !ok {
+		return av1SequenceInfo{}, false
+	}
+	frameIDBits := 0
 	if reduced == 0 {
 		frameIDs, ok := r.read(1)
-		if !ok || frameIDs != 0 && !r.skip(7) {
+		if !ok {
 			return av1SequenceInfo{}, false
+		}
+		if frameIDs != 0 {
+			// delta_frame_id_length_minus_2, additional_frame_id_length_minus_1
+			lengths, ok := r.read(7)
+			if !ok {
+				return av1SequenceInfo{}, false
+			}
+			frameIDBits = int(lengths>>3+lengths&7) + 3
 		}
 	}
 	if !r.skip(3) {
 		return av1SequenceInfo{}, false
 	}
+	forceScreenContent := uint64(av1SelectPerFrame)
+	forceIntegerMV := uint64(av1SelectPerFrame)
+	orderHintBits := 0
 	if reduced == 0 {
 		if !r.skip(4) {
 			return av1SequenceInfo{}, false
@@ -3707,7 +3832,6 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 		if !ok {
 			return av1SequenceInfo{}, false
 		}
-		forceScreenContent := uint64(2)
 		if chooseScreenContent == 0 {
 			forceScreenContent, ok = r.read(1)
 			if !ok {
@@ -3719,15 +3843,23 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 			if !ok {
 				return av1SequenceInfo{}, false
 			}
-			if chooseIntegerMV == 0 && !r.skip(1) {
-				return av1SequenceInfo{}, false
+			if chooseIntegerMV == 0 {
+				forceIntegerMV, ok = r.read(1)
+				if !ok {
+					return av1SequenceInfo{}, false
+				}
 			}
 		}
-		if enableOrderHint != 0 && !r.skip(3) {
-			return av1SequenceInfo{}, false
+		if enableOrderHint != 0 {
+			bitsMinusOne, ok := r.read(3)
+			if !ok {
+				return av1SequenceInfo{}, false
+			}
+			orderHintBits = int(bitsMinusOne) + 1
 		}
 	}
-	if !r.skip(3) {
+	superres, ok := r.read(1)
+	if !ok || !r.skip(2) {
 		return av1SequenceInfo{}, false
 	}
 	info, ok := parseAV1ColorConfig(&r, int(seqProfile))
@@ -3740,6 +3872,15 @@ func parseAV1SequenceHeader(data []byte) (av1SequenceInfo, bool) {
 	}
 	info.hasTiming = hasTiming
 	info.filmGrainPresent = filmGrainPresent != 0
+	if superres == 0 && decoderModelInfoPresent == 0 && !spatialLayers {
+		info.maxWidth = maxWidthMinusOne + 1
+		info.maxHeight = maxHeightMinusOne + 1
+	}
+	info.reducedStill = reduced != 0
+	info.screenContentTools = forceScreenContent
+	info.integerMV = forceIntegerMV
+	info.frameIDBits = frameIDBits
+	info.orderHintBits = orderHintBits
 	return info, true
 }
 
@@ -3856,6 +3997,12 @@ func applyMatroskaMPEG4VisualProbe(stream *Stream, parsed mpeg4VisualInfo) {
 		return
 	}
 	replaceCanonicalSeedFill(stream, "Format", "MPEG-4 Visual", "Format", "MPEG-4 Visual")
+	if parsed.Width > 0 {
+		replaceCanonicalSeedFill(stream, "Sampled_Width", strconv.FormatUint(parsed.Width, 10), "", "")
+	}
+	if parsed.Height > 0 {
+		replaceCanonicalSeedFill(stream, "Sampled_Height", strconv.FormatUint(parsed.Height, 10), "", "")
+	}
 	if parsed.Profile != "" {
 		profile, level, _ := strings.Cut(parsed.Profile, "@L")
 		replaceCanonicalSeedFill(stream, "Format_Profile", profile, "Format profile", parsed.Profile)

@@ -61,21 +61,6 @@ func formatReferenceFrames(count int) string {
 	return strconv.Itoa(count) + " frames"
 }
 
-func formatRawTextAspectRatio(value string) string {
-	ratio, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return value
-	}
-	switch {
-	case math.Abs(ratio-4.0/3.0) < 0.01:
-		return "4:3"
-	case math.Abs(ratio-16.0/9.0) < 0.01:
-		return "16:9"
-	default:
-		return value
-	}
-}
-
 func formatRawTextBitRate(value string) string {
 	parsed, err := strconv.ParseFloat(value, 32)
 	bitRate := float32(parsed)

@@ -1517,6 +1517,19 @@ func TestParseMatroskaTrackEntryZlibSubtitle(t *testing.T) {
 	}
 }
 
+func TestMatroskaPrivateZlibASS(t *testing.T) {
+	compression := buildMatroskaElement(mkvIDContentCompression, nil)
+	encoding := buildMatroskaElement(mkvIDContentEncoding, append(buildMatroskaElement(mkvIDContentEncodingScope, []byte{2}), compression...))
+	entry := buildMatroskaElement(mkvIDTrackType, []byte{17})
+	entry = append(entry, buildMatroskaElement(mkvIDTrackNumber, []byte{1})...)
+	entry = append(entry, buildMatroskaElement(mkvIDCodecID, []byte("S_TEXT/ASS"))...)
+	entry = append(entry, buildMatroskaElement(mkvIDContentEncodings, encoding)...)
+	stream, ok := parseMatroskaTrackEntry(entry, 0, 3)
+	if !ok || stream.JSON["MuxingMode"] != "zlib" || findField(stream.Fields, "Muxing mode") != "zlib" {
+		t.Fatalf("expected private zlib in JSON and text, got %q and %q", stream.JSON["MuxingMode"], findField(stream.Fields, "Muxing mode"))
+	}
+}
+
 func TestParseMatroskaTrackEntryKeepsPixelDimensionsWithDisplaySize(t *testing.T) {
 	videoPayload := make([]byte, 0, 32)
 	videoPayload = append(videoPayload, buildMatroskaElement(mkvIDPixelWidth, encodeMatroskaUint(1920))...)
@@ -2307,35 +2320,6 @@ func TestApplyMatroskaVideoProbesMasteringPrimariesSource(t *testing.T) {
 	source, _ := canonicalSeedValue(info.Tracks[0], "MasteringDisplay_ColorPrimaries_Source")
 	if primaries != containerPrimaries || source != "Container" {
 		t.Fatalf("container primaries provenance mismatch: primaries=%q source=%q", primaries, source)
-	}
-}
-
-func TestApplyMatroskaVideoProbesAFD8PreservesIncompatibleGeometry(t *testing.T) {
-	stream := Stream{Kind: StreamVideo}
-	replaceCanonicalSeedFill(&stream, "ID", "1", "ID", "1")
-	replaceCanonicalSeedFill(&stream, "Width", "1920", "Width", "1 920 pixels")
-	replaceCanonicalSeedFill(&stream, "Height", "1080", "Height", "1 080 pixels")
-	replaceCanonicalSeedFill(&stream, "PixelAspectRatio", "1.000", "Pixel aspect ratio", "1.000")
-	replaceCanonicalSeedFill(&stream, "DisplayAspectRatio", "1.778", "Display aspect ratio", "16:9")
-	info := MatroskaInfo{Tracks: []Stream{stream}}
-	applyMatroskaVideoProbes(&info, map[uint64]*matroskaVideoProbe{1: {codec: "AVC", activeFormat: 8}})
-	activeFormat, _ := canonicalSeedValue(info.Tracks[0], "ActiveFormatDescription")
-	pixelAspectRatio, _ := canonicalSeedValue(info.Tracks[0], "PixelAspectRatio")
-	displayAspectRatio, _ := canonicalSeedValue(info.Tracks[0], "DisplayAspectRatio")
-	if activeFormat != "8" || pixelAspectRatio != "1.000" || displayAspectRatio != "1.778" {
-		t.Fatalf("AFD 8 corrupted incompatible geometry: AFD=%q PAR=%q DAR=%q", activeFormat, pixelAspectRatio, displayAspectRatio)
-	}
-
-	stream = Stream{Kind: StreamVideo}
-	replaceCanonicalSeedFill(&stream, "ID", "1", "ID", "1")
-	replaceCanonicalSeedFill(&stream, "Width", "2350", "Width", "2 350 pixels")
-	replaceCanonicalSeedFill(&stream, "Height", "1000", "Height", "1 000 pixels")
-	info.Tracks[0] = stream
-	applyMatroskaVideoProbes(&info, map[uint64]*matroskaVideoProbe{1: {codec: "AVC", activeFormat: 8}})
-	pixelAspectRatio, _ = canonicalSeedValue(info.Tracks[0], "PixelAspectRatio")
-	displayAspectRatio, _ = canonicalSeedValue(info.Tracks[0], "DisplayAspectRatio")
-	if pixelAspectRatio != "0.999" || displayAspectRatio != "2.350" {
-		t.Fatalf("cinema geometry did not retain parity override: PAR=%q DAR=%q", pixelAspectRatio, displayAspectRatio)
 	}
 }
 

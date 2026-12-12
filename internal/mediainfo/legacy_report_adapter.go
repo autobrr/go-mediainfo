@@ -173,12 +173,68 @@ func canonicalStoreForReport(report Report) *fieldStore {
 		// after the new store has already interpreted them.
 		report.General.canonicalPolicy.DVDOrder = version == reportTables26
 		store := reportToFieldStore(report, false)
+		restoreUnchangedCanonicalScalars(store, report)
 		if store.tableVersion == "" {
 			store.tableVersion = version
 		}
 		return store
 	}
 	return reportToFieldStore(report, false)
+}
+
+// restoreUnchangedCanonicalScalars retains each stream's own parser-owned
+// canonical scalar values behind unchanged structured overrides when a legacy
+// rebuild runs.
+func restoreUnchangedCanonicalScalars(store *fieldStore, report Report) {
+	restoreStream := func(rebuilt *storedStream, stream Stream) {
+		if rebuilt == nil || len(stream.canonicalPolicy.CanonicalScalarOverrides) == 0 {
+			return
+		}
+		for key, saved := range stream.canonicalPolicy.CanonicalScalarOverrides {
+			if val, ok := stream.JSON[key]; !ok || val != saved.Override {
+				continue
+			}
+			for index := range rebuilt.Fields {
+				dst := &rebuilt.Fields[index]
+				if !dst.Options.ShowStructured || dst.Node != nil || firstNonEmpty(dst.StructuredKey, string(dst.Name)) != key {
+					continue
+				}
+				if dst.Value.Text == saved.Override {
+					dst.Value.Text = saved.Value
+					dst.Projected = false
+					dst.StructuredOverride = &structuredNode{Kind: structuredString, Text: saved.Override}
+				}
+				break
+			}
+		}
+	}
+	restoreStream(store.stream(0), report.General)
+	for index := range report.Streams {
+		restoreStream(store.stream(streamRef(index+1)), report.Streams[index])
+	}
+}
+
+func canonicalScalarOverrides(stream Stream) map[string]legacyCanonicalScalar {
+	if len(stream.canonicalPolicy.CanonicalScalarOverrides) > 0 {
+		return maps.Clone(stream.canonicalPolicy.CanonicalScalarOverrides)
+	}
+	var overrides map[string]legacyCanonicalScalar
+	for _, entry := range stream.canonicalSeed {
+		if !entry.Options.ShowStructured || entry.Node != nil || entry.Projected ||
+			entry.StructuredOverride == nil || entry.StructuredOverride.Kind != structuredString {
+			continue
+		}
+		key := firstNonEmpty(entry.StructuredKey, string(entry.Name))
+		override := entry.StructuredOverride.Text
+		if entry.Value.Text == "" || entry.Value.Text == override {
+			continue
+		}
+		if overrides == nil {
+			overrides = make(map[string]legacyCanonicalScalar)
+		}
+		overrides[key] = legacyCanonicalScalar{Value: entry.Value.Text, Override: override}
+	}
+	return overrides
 }
 
 // publicReportMutationDelta removes adapter-published map values that callers
@@ -214,6 +270,22 @@ var parserPresentationFactRows = map[string]string{
 	"Encoded_Library_Name":        "Writing library",
 	"Encoded_Library_Version":     "Writing library",
 	"Encoded_Library_Date":        "Writing library",
+	"Width_Original":              "Original width",
+	"Height_Original":             "Original height",
+	"Sampled_Width":               "",
+	"Sampled_Height":              "",
+	"Stored_Width":                "",
+	"Stored_Height":               "",
+	"PixelAspectRatio":            "Pixel aspect ratio",
+	"PixelAspectRatio_Original":   "Original display aspect ratio",
+	"DisplayAspectRatio":          "Display aspect ratio",
+	"DisplayAspectRatio_Original": "Original display aspect ratio",
+	"Rotation":                    "Rotation",
+	"FrameRate_Num":               "Frame rate",
+	"FrameRate_Den":               "Frame rate",
+	"FrameCount":                  "Frame rate",
+	"BitRate":                     "Bit rate",
+	"BitRate_Nominal":             "Nominal bit rate",
 }
 
 // stripUnchangedSnapshotMaps keeps explicit compatibility-map changes and
@@ -247,6 +319,13 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			}
 		}
 	}
+	// Deleting the published PAR row also deletes its fact, which would otherwise
+	// be derived again from the remaining geometry.
+	const parRow = "Pixel aspect ratio"
+	if stream.Kind == StreamVideo && findField(stream.Fields, parRow) == "" && findField(snapshot.Fields, parRow) != "" &&
+		stream.JSON["PixelAspectRatio"] == snapshot.JSON["PixelAspectRatio"] {
+		delete(stream.JSON, "PixelAspectRatio")
+	}
 	for key := range snapshot.JSON {
 		if _, exists := stream.JSON[key]; !exists {
 			if stream.legacyJSONDeleted == nil {
@@ -263,6 +342,24 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			stream.legacyJSONRawDeleted[key] = struct{}{}
 		}
 	}
+	// Edits through either public surface invalidate dependent values.
+	edited := func(row, key string) bool {
+		return findField(stream.Fields, row) != findField(snapshot.Fields, row) || stream.JSON[key] != snapshot.JSON[key]
+	}
+	geometryEdited := func(row, key string) bool {
+		return edited(row, key) || stream.JSONRaw[key] != snapshot.JSONRaw[key]
+	}
+	rateEdited := edited("Frame rate", "FrameRate")
+	derivedStale := map[string]bool{
+		"FrameRate_Num": rateEdited, "FrameRate_Den": rateEdited,
+		"FrameCount": rateEdited || edited("Duration", "Duration"),
+		"PixelAspectRatio": stream.Kind == StreamVideo && (geometryEdited("Display aspect ratio", "DisplayAspectRatio") ||
+			geometryEdited("Width", "Width") || geometryEdited("Height", "Height")),
+	}
+	if derivedStale["PixelAspectRatio"] && findField(stream.Fields, parRow) == findField(snapshot.Fields, parRow) {
+		stream.Fields = slices.DeleteFunc(stream.Fields, func(field Field) bool { return field.Name == parRow })
+		stream.legacyRecomputePAR = true
+	}
 	// Friendly format and language rows cannot recover their canonical facts
 	// (including language suffix case), so keep a fact unless its row was edited.
 	for key, value := range stream.JSON {
@@ -270,7 +367,7 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			if keepTSMenuPositions && (key == "List_StreamKind" || key == "List_StreamPos") {
 				continue
 			}
-			if row, ok := parserPresentationFactRows[key]; ok && findField(stream.Fields, row) == findField(snapshot.Fields, row) {
+			if row, ok := parserPresentationFactRows[key]; ok && !derivedStale[key] && (row == "" || findField(stream.Fields, row) == findField(snapshot.Fields, row)) {
 				continue
 			}
 			delete(stream.JSON, key)
@@ -861,8 +958,13 @@ func cloneLegacyStream(stream Stream) Stream {
 	stream.reportStore = nil
 	stream.reportSnapshot = nil
 	tags := matroskaTagIdentities(stream)
+	scalars := canonicalScalarOverrides(stream)
 	stream.canonicalSeed = nil
-	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags, EncoderLibraryDisplaySuffix: stream.canonicalPolicy.EncoderLibraryDisplaySuffix}
+	stream.canonicalPolicy = canonicalStreamPolicy{
+		LegacyTagIdentities:         tags,
+		CanonicalScalarOverrides:    scalars,
+		EncoderLibraryDisplaySuffix: stream.canonicalPolicy.EncoderLibraryDisplaySuffix,
+	}
 	stream.Fields = append([]Field(nil), stream.Fields...)
 	stream.JSON = maps.Clone(stream.JSON)
 	stream.JSONRaw = maps.Clone(stream.JSONRaw)

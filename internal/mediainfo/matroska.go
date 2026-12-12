@@ -15,123 +15,124 @@ import (
 )
 
 const (
-	mkvIDEBML                = 0x1A45DFA3
-	mkvIDSegment             = 0x18538067
-	mkvIDInfo                = 0x1549A966
-	mkvIDCluster             = 0x1F43B675
-	mkvIDCues                = 0x1C53BB6B
-	mkvIDSeekHead            = 0x114D9B74
-	mkvIDSeek                = 0x4DBB
-	mkvIDSeekID              = 0x53AB
-	mkvIDSeekPosition        = 0x53AC
-	mkvIDSegmentUID          = 0x73A4
-	mkvIDTimecodeScale       = 0x2AD7B1
-	mkvIDDuration            = 0x4489
-	mkvIDDateUTC             = 0x4461
-	mkvIDMuxingApp           = 0x4D80
-	mkvIDWritingApp          = 0x5741
-	mkvIDTitle               = 0x7BA9
-	mkvIDErrorDetection      = 0x6BAA
-	mkvIDTracks              = 0x1654AE6B
-	mkvIDTags                = 0x1254C367
-	mkvIDChapters            = 0x1043A770
-	mkvIDAttachments         = 0x1941A469
-	mkvIDAttachedFile        = 0x61A7
-	mkvIDFileName            = 0x466E
-	mkvIDFileMimeType        = 0x4660
-	mkvIDFileDescription     = 0x467E
-	mkvIDFileData            = 0x465C
-	mkvIDFileUID             = 0x46AE
-	mkvIDTag                 = 0x7373
-	mkvIDTagTargets          = 0x63C0
-	mkvIDSimpleTag           = 0x67C8
-	mkvIDTagName             = 0x45A3
-	mkvIDTagString           = 0x4487
-	mkvIDTagLanguage         = 0x447A
-	mkvIDTagTrackUID         = 0x63C5
-	mkvIDTagBlockAddIDValue  = 0x63C7
-	mkvIDTagEditionUID       = 0x63C9
-	mkvIDTagChapterUID       = 0x63C4
-	mkvIDTagAttachmentUID    = 0x63C6
-	mkvIDEditionEntry        = 0x45B9
-	mkvIDChapterAtom         = 0xB6
-	mkvIDChapterTimeStart    = 0x91
-	mkvIDChapterDisplay      = 0x80
-	mkvIDChapString          = 0x85
-	mkvIDChapLanguage        = 0x437C
-	mkvIDChapLanguageIETF    = 0x437D
-	mkvIDTrackEntry          = 0xAE
-	mkvIDTrackNumber         = 0xD7
-	mkvIDTrackUID            = 0x73C5
-	mkvIDTrackType           = 0x83
-	mkvIDTrackName           = 0x536E
-	mkvIDTrackLanguage       = 0x22B59C
-	mkvIDTrackLanguageIETF   = 0x22B59D
-	mkvIDTrackOffset         = 0x537F
-	mkvIDCodecID             = 0x86
-	mkvIDCodecPrivate        = 0x63A2
-	mkvIDCodecName           = 0x258688
-	mkvIDCodecDelay          = 0x56AA
-	mkvIDSeekPreRoll         = 0x56BB
-	mkvIDContentEncodings    = 0x6D80
-	mkvIDContentEncoding     = 0x6240
-	mkvIDContentEncodingType = 0x5033
-	mkvIDContentCompression  = 0x5034
-	mkvIDContentCompAlgo     = 0x4254
-	mkvIDContentCompSettings = 0x4255
-	mkvIDDefaultDuration     = 0x23E383
-	mkvIDTrackTimestampScale = 0x23314F
-	mkvIDFlagDefault         = 0x88
-	mkvIDFlagForced          = 0x55AA
-	mkvIDFlagHearingImpaired = 0x55AB
-	mkvIDFlagOriginal        = 0x55AE
-	mkvIDFlagCommentary      = 0x55AF
-	mkvIDTrackVideo          = 0xE0
-	mkvIDTrackAudio          = 0xE1
-	mkvIDBitRate             = 0x6264
-	mkvIDPixelWidth          = 0xB0
-	mkvIDPixelHeight         = 0xBA
-	mkvIDDisplayWidth        = 0x54B0
-	mkvIDDisplayHeight       = 0x54BA
-	mkvIDDisplayUnit         = 0x54B2
-	mkvIDAspectRatioType     = 0x54B3
-	mkvIDStereoMode          = 0x53B8
-	mkvIDPixelCropTop        = 0x54AA
-	mkvIDPixelCropBottom     = 0x54BB
-	mkvIDPixelCropLeft       = 0x54CC
-	mkvIDPixelCropRight      = 0x54DD
-	mkvIDColour              = 0x55B0
-	mkvIDMasteringMetadata   = 0x55D0
-	mkvIDMasteringPrimRx     = 0x55D1
-	mkvIDMasteringPrimRy     = 0x55D2
-	mkvIDMasteringPrimGx     = 0x55D3
-	mkvIDMasteringPrimGy     = 0x55D4
-	mkvIDMasteringPrimBx     = 0x55D5
-	mkvIDMasteringPrimBy     = 0x55D6
-	mkvIDMasteringWhiteX     = 0x55D7
-	mkvIDMasteringWhiteY     = 0x55D8
-	mkvIDMasteringLumMax     = 0x55D9
-	mkvIDMasteringLumMin     = 0x55DA
-	mkvIDMaxCLL              = 0x55BC
-	mkvIDMaxFALL             = 0x55BD
-	mkvIDRange               = 0x55B9
-	mkvIDColourPrimaries     = 0x55BB
-	mkvIDTransferChar        = 0x55BA
-	mkvIDMatrixCoeffs        = 0x55B3
-	mkvIDSamplingRate        = 0xB5
-	mkvIDOutputSamplingRate  = 0x78B5
-	mkvIDChannels            = 0x9F
-	mkvIDAudioBitDepth       = 0x6264
-	mkvIDDocType             = 0x4282
-	mkvIDDocTypeVersion      = 0x4287
-	mkvIDTimecode            = 0xE7
-	mkvIDSimpleBlock         = 0xA3
-	mkvIDBlockGroup          = 0xA0
-	mkvIDBlock               = 0xA1
-	mkvIDBlockDuration       = 0x9B
-	mkvIDCRC32               = 0xBF
-	mkvMaxScan               = int64(4 << 20)
-	mkvMaxCountsScan         = int64(32 << 20)
+	mkvIDEBML                 = 0x1A45DFA3
+	mkvIDSegment              = 0x18538067
+	mkvIDInfo                 = 0x1549A966
+	mkvIDCluster              = 0x1F43B675
+	mkvIDCues                 = 0x1C53BB6B
+	mkvIDSeekHead             = 0x114D9B74
+	mkvIDSeek                 = 0x4DBB
+	mkvIDSeekID               = 0x53AB
+	mkvIDSeekPosition         = 0x53AC
+	mkvIDSegmentUID           = 0x73A4
+	mkvIDTimecodeScale        = 0x2AD7B1
+	mkvIDDuration             = 0x4489
+	mkvIDDateUTC              = 0x4461
+	mkvIDMuxingApp            = 0x4D80
+	mkvIDWritingApp           = 0x5741
+	mkvIDTitle                = 0x7BA9
+	mkvIDErrorDetection       = 0x6BAA
+	mkvIDTracks               = 0x1654AE6B
+	mkvIDTags                 = 0x1254C367
+	mkvIDChapters             = 0x1043A770
+	mkvIDAttachments          = 0x1941A469
+	mkvIDAttachedFile         = 0x61A7
+	mkvIDFileName             = 0x466E
+	mkvIDFileMimeType         = 0x4660
+	mkvIDFileDescription      = 0x467E
+	mkvIDFileData             = 0x465C
+	mkvIDFileUID              = 0x46AE
+	mkvIDTag                  = 0x7373
+	mkvIDTagTargets           = 0x63C0
+	mkvIDSimpleTag            = 0x67C8
+	mkvIDTagName              = 0x45A3
+	mkvIDTagString            = 0x4487
+	mkvIDTagLanguage          = 0x447A
+	mkvIDTagTrackUID          = 0x63C5
+	mkvIDTagBlockAddIDValue   = 0x63C7
+	mkvIDTagEditionUID        = 0x63C9
+	mkvIDTagChapterUID        = 0x63C4
+	mkvIDTagAttachmentUID     = 0x63C6
+	mkvIDEditionEntry         = 0x45B9
+	mkvIDChapterAtom          = 0xB6
+	mkvIDChapterTimeStart     = 0x91
+	mkvIDChapterDisplay       = 0x80
+	mkvIDChapString           = 0x85
+	mkvIDChapLanguage         = 0x437C
+	mkvIDChapLanguageIETF     = 0x437D
+	mkvIDTrackEntry           = 0xAE
+	mkvIDTrackNumber          = 0xD7
+	mkvIDTrackUID             = 0x73C5
+	mkvIDTrackType            = 0x83
+	mkvIDTrackName            = 0x536E
+	mkvIDTrackLanguage        = 0x22B59C
+	mkvIDTrackLanguageIETF    = 0x22B59D
+	mkvIDTrackOffset          = 0x537F
+	mkvIDCodecID              = 0x86
+	mkvIDCodecPrivate         = 0x63A2
+	mkvIDCodecName            = 0x258688
+	mkvIDCodecDelay           = 0x56AA
+	mkvIDSeekPreRoll          = 0x56BB
+	mkvIDContentEncodings     = 0x6D80
+	mkvIDContentEncoding      = 0x6240
+	mkvIDContentEncodingScope = 0x5032
+	mkvIDContentEncodingType  = 0x5033
+	mkvIDContentCompression   = 0x5034
+	mkvIDContentCompAlgo      = 0x4254
+	mkvIDContentCompSettings  = 0x4255
+	mkvIDDefaultDuration      = 0x23E383
+	mkvIDTrackTimestampScale  = 0x23314F
+	mkvIDFlagDefault          = 0x88
+	mkvIDFlagForced           = 0x55AA
+	mkvIDFlagHearingImpaired  = 0x55AB
+	mkvIDFlagOriginal         = 0x55AE
+	mkvIDFlagCommentary       = 0x55AF
+	mkvIDTrackVideo           = 0xE0
+	mkvIDTrackAudio           = 0xE1
+	mkvIDBitRate              = 0x6264
+	mkvIDPixelWidth           = 0xB0
+	mkvIDPixelHeight          = 0xBA
+	mkvIDDisplayWidth         = 0x54B0
+	mkvIDDisplayHeight        = 0x54BA
+	mkvIDDisplayUnit          = 0x54B2
+	mkvIDAspectRatioType      = 0x54B3
+	mkvIDStereoMode           = 0x53B8
+	mkvIDPixelCropBottom      = 0x54AA
+	mkvIDPixelCropTop         = 0x54BB
+	mkvIDPixelCropLeft        = 0x54CC
+	mkvIDPixelCropRight       = 0x54DD
+	mkvIDColour               = 0x55B0
+	mkvIDMasteringMetadata    = 0x55D0
+	mkvIDMasteringPrimRx      = 0x55D1
+	mkvIDMasteringPrimRy      = 0x55D2
+	mkvIDMasteringPrimGx      = 0x55D3
+	mkvIDMasteringPrimGy      = 0x55D4
+	mkvIDMasteringPrimBx      = 0x55D5
+	mkvIDMasteringPrimBy      = 0x55D6
+	mkvIDMasteringWhiteX      = 0x55D7
+	mkvIDMasteringWhiteY      = 0x55D8
+	mkvIDMasteringLumMax      = 0x55D9
+	mkvIDMasteringLumMin      = 0x55DA
+	mkvIDMaxCLL               = 0x55BC
+	mkvIDMaxFALL              = 0x55BD
+	mkvIDRange                = 0x55B9
+	mkvIDColourPrimaries      = 0x55BB
+	mkvIDTransferChar         = 0x55BA
+	mkvIDMatrixCoeffs         = 0x55B3
+	mkvIDSamplingRate         = 0xB5
+	mkvIDOutputSamplingRate   = 0x78B5
+	mkvIDChannels             = 0x9F
+	mkvIDAudioBitDepth        = 0x6264
+	mkvIDDocType              = 0x4282
+	mkvIDDocTypeVersion       = 0x4287
+	mkvIDTimecode             = 0xE7
+	mkvIDSimpleBlock          = 0xA3
+	mkvIDBlockGroup           = 0xA0
+	mkvIDBlock                = 0xA1
+	mkvIDBlockDuration        = 0x9B
+	mkvIDCRC32                = 0xBF
+	mkvMaxScan                = int64(4 << 20)
+	mkvMaxCountsScan          = int64(32 << 20)
 )
 
 // maxMatroskaAttachmentSeekPositions bounds independent random-read scans
@@ -441,7 +442,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 						continue
 					}
 					if format == "AV1" {
-						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 8}
+						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 8, headerStrip: stream.mkvHeaderStripBytes}
 					}
 				case StreamGeneral, StreamText, StreamImage, StreamMenu:
 					continue
@@ -2021,12 +2022,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			fields = setFieldValue(fields, "Chroma subsampling", "4:2:0")
 		}
 	}
-	if spsInfo.CodedWidth > 0 {
-		videoInfo.codedWidth = spsInfo.CodedWidth
-	}
-	if spsInfo.CodedHeight > 0 {
-		videoInfo.codedHeight = spsInfo.CodedHeight
-	}
 	// If container didn't specify DisplayWidth/DisplayHeight, prefer SPS visible dimensions.
 	// This matches official mediainfo behavior for streams with coded size (e.g. 1920x1088)
 	// and cropping to display (e.g. 1920x1080).
@@ -2082,46 +2077,34 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 	}
 	if kind == StreamVideo {
 		bitRateNominal := spsInfo.HasBitRateCBR && spsInfo.BitRateCBR
-		sampledWidth := videoInfo.pixelWidth
-		sampledHeight := videoInfo.pixelHeight
-		if spsInfo.Width > 0 {
-			sampledWidth = spsInfo.Width
+		geo := resolveMatroskaVideoGeometry(matroskaVideoCanonicalFacts{
+			format: format, codecID: codecID, video: videoInfo, sps: spsInfo, vc1: vc1Info,
+		})
+		sampledWidth := geo.width
+		sampledHeight := geo.height
+		storedWidth := geo.storedWidth
+		if storedWidth == 0 {
+			storedWidth = geo.width
 		}
-		if spsInfo.Height > 0 {
-			sampledHeight = spsInfo.Height
+		storedHeight := geo.storedHeight
+		if storedHeight == 0 {
+			storedHeight = geo.height
 		}
-		storedWidth := sampledWidth
-		storedHeight := sampledHeight
-		if videoInfo.codedWidth > 0 {
-			storedWidth = videoInfo.codedWidth
+		if geo.width > 0 {
+			fields = append(fields, Field{Name: "Width", Value: formatPixels(geo.width)})
 		}
-		if videoInfo.codedHeight > 0 {
-			storedHeight = videoInfo.codedHeight
+		if geo.height > 0 {
+			fields = append(fields, Field{Name: "Height", Value: formatPixels(geo.height)})
 		}
-		displayWidth := videoInfo.displayWidth
-		displayHeight := videoInfo.displayHeight
-		if sampledWidth > 0 {
-			fields = append(fields, Field{Name: "Width", Value: formatPixels(sampledWidth)})
-		}
-		if sampledHeight > 0 {
-			fields = append(fields, Field{Name: "Height", Value: formatPixels(sampledHeight)})
-		}
-		aspectW := sampledWidth
-		aspectH := sampledHeight
-		if displayWidth > 0 && displayHeight > 0 {
-			sampledRatio := float64(sampledWidth) / float64(sampledHeight)
-			displayRatio := float64(displayWidth) / float64(displayHeight)
-			if sampledWidth == 0 || sampledHeight == 0 || math.Abs(sampledRatio-displayRatio) >= 0.005 {
-				aspectW = displayWidth
-				aspectH = displayHeight
+		if geo.dar != "" {
+			if ar := formatDisplayAspectRatioString(geo.dar); ar != "" {
+				fields = append(fields, Field{Name: "Display aspect ratio", Value: ar})
 			}
 		}
-		if spsInfo.HasSAR && spsInfo.SARWidth > 0 && spsInfo.SARHeight > 0 && (spsInfo.SARWidth != 1 || spsInfo.SARHeight != 1) {
-			aspectW = sampledWidth * uint64(spsInfo.SARWidth)
-			aspectH = sampledHeight * uint64(spsInfo.SARHeight)
-		}
-		if ar := formatAspectRatio(aspectW, aspectH); ar != "" {
-			fields = append(fields, Field{Name: "Display aspect ratio", Value: ar})
+		if geo.darOriginal != "" {
+			if ar := formatDisplayAspectRatioString(geo.darOriginal); ar != "" {
+				fields = append(fields, Field{Name: "Original display aspect ratio", Value: ar})
+			}
 		}
 		if findField(fields, "Standard") == "" && sampledWidth == 720 {
 			switch sampledHeight {
@@ -2483,55 +2466,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			deferredFacts.Set("MultiView_Count", "2")
 			deferredFacts.Set("MultiView_Layout", "Both Eyes laced in one block (left eye first)")
 		}
-		sampledWidth := videoInfo.pixelWidth
-		sampledHeight := videoInfo.pixelHeight
-		if spsInfo.Width > 0 {
-			sampledWidth = spsInfo.Width
-		}
-		if spsInfo.Height > 0 {
-			sampledHeight = spsInfo.Height
-		}
-		storedWidth := sampledWidth
-		storedHeight := sampledHeight
-		if videoInfo.codedWidth > 0 {
-			storedWidth = videoInfo.codedWidth
-		}
-		if videoInfo.codedHeight > 0 {
-			storedHeight = videoInfo.codedHeight
-		}
-		if storedWidth > 0 && sampledWidth > 0 && storedWidth != sampledWidth {
-			deferredFacts.Set("Stored_Width", strconv.FormatUint(storedWidth, 10))
-		}
-		if storedHeight == sampledHeight && sampledHeight > 0 && codecID == "V_MPEG4/ISO/AVC" {
-			if sampledHeight%16 != 0 {
-				storedHeight = ((sampledHeight + 15) / 16) * 16
-			}
-		}
-		if storedHeight > 0 && sampledHeight > 0 && storedHeight != sampledHeight {
-			deferredFacts.Set("Stored_Height", strconv.FormatUint(storedHeight, 10))
-		}
-		if spsInfo.HasSAR && spsInfo.SARWidth > 0 && spsInfo.SARHeight > 0 && spsInfo.SARWidth != spsInfo.SARHeight {
-			pixelRatio := float64(spsInfo.SARWidth) / float64(spsInfo.SARHeight)
-			displayRatio := float64(sampledWidth) / float64(sampledHeight) * pixelRatio
-			containerRatio := 0.0
-			hasContainerRatio := videoInfo.hasDisplayWidth && videoInfo.hasDisplayHeight && videoInfo.displayWidth > 0 && videoInfo.displayHeight > 0
-			if hasContainerRatio {
-				containerRatio = float64(videoInfo.displayWidth) / float64(videoInfo.displayHeight)
-			}
-			storedDiffers := storedWidth != sampledWidth || storedHeight != sampledHeight
-			if storedDiffers && hasContainerRatio && math.Abs(containerRatio-displayRatio) > 1e-9 {
-				deferredFacts.Set("PixelAspectRatio", formatMatroskaRatio(videoInfo.displayWidth*sampledHeight, videoInfo.displayHeight*sampledWidth))
-				deferredFacts.Set("PixelAspectRatio_Original", formatMatroskaRatio(uint64(spsInfo.SARWidth), uint64(spsInfo.SARHeight)))
-				deferredFacts.Set("DisplayAspectRatio", formatMatroskaRatio(videoInfo.displayWidth, videoInfo.displayHeight))
-				deferredFacts.Set("DisplayAspectRatio_Original", formatMatroskaRatio(sampledWidth*uint64(spsInfo.SARWidth), sampledHeight*uint64(spsInfo.SARHeight)))
-			} else {
-				deferredFacts.Set("PixelAspectRatio", formatJSONFloat(pixelRatio))
-				if !storedDiffers && math.Abs(pixelRatio-1) < 0.01 {
-					deferredFacts.Set("PixelAspectRatio", "1.000")
-					deferredFacts.Set("DisplayAspectRatio", formatJSONFloat(float64(sampledWidth)/float64(sampledHeight)))
-				}
-			}
-		}
 		if math.Abs(spsInfo.FrameRate-24) < 1e-9 && defaultDuration > 0 {
 			rate := 1e9 / float64(defaultDuration)
 			if math.Abs(rate-(24000.0/1001.0)) < 0.005 {
@@ -2674,6 +2608,7 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 		mkvHEVCX265Settings:      codecPrivateSEI.x265Settings,
 		mkvTrackOffsetNs:         trackOffset,
 		mkvStereoMode:            videoInfo.stereoMode,
+		mkvVideoInfo:             videoInfo,
 		mkvOmitDerivedFLACLayout: flacChannelsFromPrivate,
 	}
 	if kind == StreamVideo && format == "MPEG Video" {
@@ -2914,6 +2849,8 @@ func matroskaFLACDetectedBitDepth(info flacStreamInfo) string {
 
 func parseMatroskaTrackCompression(buf []byte) (uint64, []byte, bool) {
 	pos := 0
+	var privateAlgo uint64
+	var hasPrivate bool
 	for pos < len(buf) {
 		id, idLen, ok := readVintID(buf, pos)
 		if !ok {
@@ -2929,17 +2866,23 @@ func parseMatroskaTrackCompression(buf []byte) (uint64, []byte, bool) {
 			dataEnd = len(buf)
 		}
 		if id == mkvIDContentEncoding {
-			if algo, settings, ok := parseMatroskaContentEncoding(buf[dataStart:dataEnd]); ok {
+			algo, settings, scope := parseMatroskaContentEncoding(buf[dataStart:dataEnd])
+			if scope&1 != 0 {
 				return algo, settings, true
+			}
+			if !hasPrivate && scope&2 != 0 {
+				privateAlgo, hasPrivate = algo, true
 			}
 		}
 		pos = dataEnd
 	}
-	return 0, nil, false
+	// Report CodecPrivate compression without applying its settings to frames.
+	return privateAlgo, nil, hasPrivate
 }
 
-func parseMatroskaContentEncoding(buf []byte) (uint64, []byte, bool) {
+func parseMatroskaContentEncoding(buf []byte) (uint64, []byte, uint64) {
 	pos := 0
+	scope := uint64(1) // By default the encoding applies to frame data.
 	var encodingType uint64
 	var compAlgo uint64
 	var compSettings []byte
@@ -2959,6 +2902,11 @@ func parseMatroskaContentEncoding(buf []byte) (uint64, []byte, bool) {
 			dataEnd = len(buf)
 		}
 		switch id {
+		case mkvIDContentEncodingScope:
+			scope, ok = readUnsigned(buf[dataStart:dataEnd])
+			if !ok {
+				return 0, nil, 0
+			}
 		case mkvIDContentEncodingType:
 			if value, ok := readUnsigned(buf[dataStart:dataEnd]); ok {
 				encodingType = value
@@ -2974,9 +2922,9 @@ func parseMatroskaContentEncoding(buf []byte) (uint64, []byte, bool) {
 		pos = dataEnd
 	}
 	if encodingType != 0 || !hasCompression {
-		return 0, nil, false
+		return 0, nil, 0
 	}
-	return compAlgo, compSettings, true
+	return compAlgo, compSettings, scope
 }
 
 // parseMatroskaContentCompression returns the compression algorithm and
@@ -3023,8 +2971,6 @@ type matroskaVideoInfo struct {
 	displayUnit             uint64
 	aspectRatioType         uint64
 	stereoMode              uint64
-	codedWidth              uint64
-	codedHeight             uint64
 	cropTop                 uint64
 	cropBottom              uint64
 	cropLeft                uint64

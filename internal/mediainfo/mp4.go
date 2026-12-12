@@ -3,6 +3,7 @@ package mediainfo
 import (
 	"encoding/binary"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -93,6 +94,8 @@ type MP4Track struct {
 	handlerTitleEligible   bool
 	trackTitle             string
 	editList               []mp4EditEntry
+	visualGeometry         mp4VisualGeometryInput
+	hasVisualGeometry      bool
 }
 
 // mp4SampleToChunkEntry describes one stsc run for bounded sample reads.
@@ -417,6 +420,10 @@ func parseTrak(buf []byte, movieTimescale uint32, budget *embeddedAssetBudget, g
 		mediaTrack.ModificationTime = tkhdInfo.ModifiedTime
 		mediaTrack.trackDurationTicks = tkhdInfo.DurationTicks
 		mediaTrack.movieTimescale = movieTimescale
+		mediaTrack.visualGeometry.tkhd = tkhdInfo
+	}
+	if mediaTrack.Kind == StreamVideo && (mediaTrack.hasVisualGeometry || mediaTrack.visualGeometry.tkhd.HasRotation) {
+		applyMP4VisualGeometryToTrack(&mediaTrack)
 	}
 	mediaTrack.chapterTrackRefs = append([]uint32(nil), chapterTrackRefs...)
 	mediaTrack.metadata = metadata
@@ -532,6 +539,8 @@ func parseMdia(buf []byte, manufacturer *uint32, budget *embeddedAssetBudget) (M
 		hevcContainerMastering: sampleInfo.hevcContainerMastering,
 		hevcContainerCLL:       sampleInfo.hevcContainerCLL,
 		sampleStartsHead:       append([]uint64(nil), sampleInfo.sampleStartsHead...),
+		visualGeometry:         sampleInfo.visualGeometry,
+		hasVisualGeometry:      sampleInfo.hasVisualGeometry,
 	}, true
 }
 
@@ -543,12 +552,20 @@ func parseHdlr(payload []byte) string {
 }
 
 type tkhdInfo struct {
-	ID             uint32
-	Default        bool
-	AlternateGroup uint16
-	CreationTime   uint64
-	ModifiedTime   uint64
-	DurationTicks  uint64
+	ID                 uint32
+	Default            bool
+	AlternateGroup     uint16
+	CreationTime       uint64
+	ModifiedTime       uint64
+	DurationTicks      uint64
+	HasMatrix          bool
+	MatrixA            float64
+	MatrixD            float64
+	HasRotation        bool
+	Rotation           float64
+	HasTrackDimensions bool
+	TrackWidth         float64
+	TrackHeight        float64
 }
 
 func parseTkhd(payload []byte) (tkhdInfo, bool) {
@@ -557,49 +574,68 @@ func parseTkhd(payload []byte) (tkhdInfo, bool) {
 	}
 	version := payload[0]
 	flags := uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3])
-	if version == 0 {
+	var info tkhdInfo
+	var matrixOff int
+	switch version {
+	case 0:
 		if len(payload) < 36 {
 			return tkhdInfo{}, false
 		}
-		creation := uint64(binary.BigEndian.Uint32(payload[4:8]))
-		modified := uint64(binary.BigEndian.Uint32(payload[8:12]))
-		id := binary.BigEndian.Uint32(payload[12:16])
 		duration := uint64(binary.BigEndian.Uint32(payload[20:24]))
 		if duration == uint64(^uint32(0)) {
 			duration = 0
 		}
-		alternateGroup := binary.BigEndian.Uint16(payload[34:36])
-		return tkhdInfo{
-			ID:             id,
+		info = tkhdInfo{
+			ID:             binary.BigEndian.Uint32(payload[12:16]),
 			Default:        flags&0x000001 != 0,
-			AlternateGroup: alternateGroup,
-			CreationTime:   creation,
-			ModifiedTime:   modified,
+			AlternateGroup: binary.BigEndian.Uint16(payload[34:36]),
+			CreationTime:   uint64(binary.BigEndian.Uint32(payload[4:8])),
+			ModifiedTime:   uint64(binary.BigEndian.Uint32(payload[8:12])),
 			DurationTicks:  duration,
-		}, true
-	}
-	if version == 1 {
+		}
+		matrixOff = 40
+	case 1:
 		if len(payload) < 48 {
 			return tkhdInfo{}, false
 		}
-		creation := binary.BigEndian.Uint64(payload[4:12])
-		modified := binary.BigEndian.Uint64(payload[12:20])
-		id := binary.BigEndian.Uint32(payload[20:24])
 		duration := binary.BigEndian.Uint64(payload[28:36])
 		if duration == ^uint64(0) {
 			duration = 0
 		}
-		alternateGroup := binary.BigEndian.Uint16(payload[46:48])
-		return tkhdInfo{
-			ID:             id,
+		info = tkhdInfo{
+			ID:             binary.BigEndian.Uint32(payload[20:24]),
 			Default:        flags&0x000001 != 0,
-			AlternateGroup: alternateGroup,
-			CreationTime:   creation,
-			ModifiedTime:   modified,
+			AlternateGroup: binary.BigEndian.Uint16(payload[46:48]),
+			CreationTime:   binary.BigEndian.Uint64(payload[4:12]),
+			ModifiedTime:   binary.BigEndian.Uint64(payload[12:20]),
 			DurationTicks:  duration,
-		}, true
+		}
+		matrixOff = 52
+	default:
+		return tkhdInfo{}, false
 	}
-	return tkhdInfo{}, false
+	if len(payload) >= matrixOff+36 {
+		a := float64(int32(binary.BigEndian.Uint32(payload[matrixOff:matrixOff+4]))) / 65536.0
+		b := float64(int32(binary.BigEndian.Uint32(payload[matrixOff+4:matrixOff+8]))) / 65536.0
+		d := float64(int32(binary.BigEndian.Uint32(payload[matrixOff+16:matrixOff+20]))) / 65536.0
+		info.HasMatrix = true
+		info.MatrixA = a
+		info.MatrixD = d
+		if a != 0 || b != 0 {
+			deg := math.Atan2(b, a) * 180.0 / math.Pi
+			if deg < 0 {
+				deg += 360
+			}
+			info.HasRotation = true
+			info.Rotation = deg
+		}
+	}
+	if len(payload) >= matrixOff+44 {
+		info.HasTrackDimensions = true
+		info.TrackWidth = float64(binary.BigEndian.Uint32(payload[matrixOff+36:matrixOff+40])) / 65536.0
+		info.TrackHeight = float64(binary.BigEndian.Uint32(payload[matrixOff+40:matrixOff+44])) / 65536.0
+	}
+	return info, true
 }
 
 func parseEdts(payload []byte) []mp4EditEntry {

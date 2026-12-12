@@ -1,10 +1,13 @@
 package mediainfo
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -500,5 +503,227 @@ func TestRawTextMP4AspectRatioClassification(t *testing.T) {
 	}
 	if got := rawTextValue(reportTables23, StreamVideo, "DisplayAspectRatio/String", "1.85:1", map[string]string{"CodecID": "hvc1", "DisplayAspectRatio": "1.850"}, 0); got != "1.85:1" {
 		t.Fatalf("cinema display = %q, want 1.85:1", got)
+	}
+}
+
+func TestMP4MeasuredDensityAcrossProjectionsPreservesX264Targets(t *testing.T) {
+	// 848x480 @ 25fps, 250 frames = 10s, 973,044 sample bytes -> 778,435 bps -> measured density 0.076.
+	// Within-5% x264 target (790 kb/s -> 0.078) must keep density at measured 0.076 across all projections
+	// while preserving BitRate/Nominal contracts. Outside-5% target (1000 kb/s) keeps separate BitRate_Nominal.
+	buildMP4WithX264 := func(t *testing.T, x264Options string, totalBytes int) string {
+		t.Helper()
+		sps := buildH264SPSForGeometryTest(848, 480, false, 0, 0, 0, 0, 0, 0, 0)
+		sei := lengthPrefixAVCNAL(buildX264SEINAL(x264Options))
+
+		var ftyp, mdat, moov bytes.Buffer
+		writeMP4Box(&ftyp, "ftyp", []byte("isom\x00\x00\x02\x00isomavc1"))
+
+		// Put SEI in first sample in mdat right after ftyp + mdat header.
+		writeMP4Box(&mdat, "mdat", sei)
+		seiOffset := uint32(ftyp.Len() + 8)
+
+		mvhd := make([]byte, 100)
+		binary.BigEndian.PutUint32(mvhd[12:16], 1000)  // timescale
+		binary.BigEndian.PutUint32(mvhd[16:20], 10000) // 10s
+		writeMP4Box(&moov, "mvhd", mvhd)
+
+		tkhd := make([]byte, 84)
+		tkhd[3] = 3
+		binary.BigEndian.PutUint32(tkhd[12:16], 1)
+		binary.BigEndian.PutUint32(tkhd[20:24], 10000)
+		for i, v := range identityMP4Matrix() {
+			binary.BigEndian.PutUint32(tkhd[40+i*4:44+i*4], uint32(v))
+		}
+		binary.BigEndian.PutUint32(tkhd[76:80], 848<<16)
+		binary.BigEndian.PutUint32(tkhd[80:84], 480<<16)
+
+		mdhd := make([]byte, 24)
+		binary.BigEndian.PutUint32(mdhd[12:16], 25000)  // timescale
+		binary.BigEndian.PutUint32(mdhd[16:20], 250000) // 10s
+
+		hdlr := make([]byte, 24)
+		copy(hdlr[8:12], "vide")
+
+		var avc1 bytes.Buffer
+		entry := make([]byte, 78)
+		binary.BigEndian.PutUint16(entry[6:8], 1)
+		binary.BigEndian.PutUint16(entry[24:26], 848)
+		binary.BigEndian.PutUint16(entry[26:28], 480)
+		avc1.Write(entry)
+		writeMP4Box(&avc1, "avcC", buildAVCCRecordForTest(sps))
+		var stsd bytes.Buffer
+		stsd.Write([]byte{0, 0, 0, 0, 0, 0, 0, 1})
+		writeMP4Box(&stsd, "avc1", avc1.Bytes())
+
+		stts := make([]byte, 16)
+		binary.BigEndian.PutUint32(stts[4:8], 1)
+		binary.BigEndian.PutUint32(stts[8:12], 250)
+		binary.BigEndian.PutUint32(stts[12:16], 1000)
+
+		stsc := make([]byte, 20)
+		binary.BigEndian.PutUint32(stsc[4:8], 1)
+		binary.BigEndian.PutUint32(stsc[8:12], 1)
+		binary.BigEndian.PutUint32(stsc[12:16], 1)
+		binary.BigEndian.PutUint32(stsc[16:20], 1)
+
+		// 250 samples totaling totalBytes (sample 0 has len(sei), remaining 249 split the rest).
+		stsz := make([]byte, 12+250*4)
+		binary.BigEndian.PutUint32(stsz[8:12], 250)
+		binary.BigEndian.PutUint32(stsz[12:16], uint32(len(sei)))
+		rem := totalBytes - len(sei)
+		for i := 1; i < 250; i++ {
+			sz := rem / (250 - i)
+			binary.BigEndian.PutUint32(stsz[12+i*4:16+i*4], uint32(sz))
+			rem -= sz
+		}
+
+		stco := make([]byte, 12)
+		binary.BigEndian.PutUint32(stco[4:8], 1)
+		binary.BigEndian.PutUint32(stco[8:12], seiOffset)
+
+		var stbl, minf, mdia, trak bytes.Buffer
+		writeMP4Box(&stbl, "stsd", stsd.Bytes())
+		writeMP4Box(&stbl, "stts", stts)
+		writeMP4Box(&stbl, "stsc", stsc)
+		writeMP4Box(&stbl, "stsz", stsz)
+		writeMP4Box(&stbl, "stco", stco)
+		writeMP4Box(&minf, "stbl", stbl.Bytes())
+		writeMP4Box(&mdia, "mdhd", mdhd)
+		writeMP4Box(&mdia, "hdlr", hdlr)
+		writeMP4Box(&mdia, "minf", minf.Bytes())
+		writeMP4Box(&trak, "tkhd", tkhd)
+		writeMP4Box(&trak, "mdia", mdia.Bytes())
+		writeMP4Box(&moov, "trak", trak.Bytes())
+
+		var file bytes.Buffer
+		file.Write(ftyp.Bytes())
+		file.Write(mdat.Bytes())
+		writeMP4Box(&file, "moov", moov.Bytes())
+		path := filepath.Join(t.TempDir(), "x264-density.mp4")
+		if err := os.WriteFile(path, file.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	cases := []struct {
+		name            string
+		x264Options     string
+		wantJSONBitRate string
+		wantJSONNominal string
+		wantFriendlyBR  string
+		wantNominalText string
+	}{
+		{
+			name:            "within 5 percent keeps measured density across projections",
+			x264Options:     "cabac=1 rc=abr bitrate=790",
+			wantJSONBitRate: "790000",
+			wantFriendlyBR:  "790 kb/s",
+		},
+		{
+			name:            "outside 5 percent preserves separate nominal target",
+			x264Options:     "cabac=1 rc=abr bitrate=1000",
+			wantJSONBitRate: "778435",
+			wantJSONNominal: "1000000",
+			wantFriendlyBR:  "778 kb/s",
+			wantNominalText: "1 000 kb/s",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := AnalyzeFile(buildMP4WithX264(t, tc.x264Options, 973044))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(label string, target Report) {
+				t.Helper()
+				friendly := normalizeText(RenderText([]Report{target}))
+				raw := normalizeText(RenderTextWithOptions([]Report{target}, TextRenderOptions{Language: "raw"}))
+				csv := RenderCSV([]Report{target})
+				html := RenderHTML([]Report{target})
+				xmlOut := RenderXML([]Report{target})
+				video := renderedJSONTrack(t, []Report{target}, StreamVideo)
+
+				if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": 0.076\n"; !strings.Contains(friendly, want) {
+					t.Errorf("%s friendly text missing %q:\n%s", label, want, friendly)
+				}
+				if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 0.076\n"; !strings.Contains(raw, want) {
+					t.Errorf("%s raw text missing %q:\n%s", label, want, raw)
+				}
+				if !strings.Contains(csv, "Bits/(Pixel*Frame),0.076\n") {
+					t.Errorf("%s CSV missing 0.076:\n%s", label, csv)
+				}
+				if !strings.Contains(html, "<td>Bits/(Pixel*Frame)</td><td>0.076</td>") {
+					t.Errorf("%s HTML missing 0.076:\n%s", label, html)
+				}
+				if want := padRawTextLabel("BitRate/String", 33) + ": 778 Kbps\n"; !strings.Contains(raw, want) {
+					t.Errorf("%s raw text missing measured %q:\n%s", label, want, raw)
+				}
+				if got := video["BitRate"]; got != tc.wantJSONBitRate {
+					t.Errorf("%s JSON BitRate = %v, want %q", label, got, tc.wantJSONBitRate)
+				}
+				if want := "<BitRate>" + tc.wantJSONBitRate + "</BitRate>"; !strings.Contains(xmlOut, want) {
+					t.Errorf("%s XML missing %q:\n%s", label, want, xmlOut)
+				}
+				if tc.wantJSONNominal == "" {
+					if _, ok := video["BitRate_Nominal"]; ok {
+						t.Errorf("%s unexpected JSON BitRate_Nominal: %v", label, video["BitRate_Nominal"])
+					}
+				} else if got := video["BitRate_Nominal"]; got != tc.wantJSONNominal {
+					t.Errorf("%s JSON BitRate_Nominal = %v, want %q", label, got, tc.wantJSONNominal)
+				}
+				if want := padRight("Bit rate", textLabelWidth) + ": " + tc.wantFriendlyBR + "\n"; !strings.Contains(friendly, want) {
+					t.Errorf("%s friendly text missing %q:\n%s", label, want, friendly)
+				}
+				if tc.wantNominalText != "" {
+					if want := padRight("Nominal bit rate", textLabelWidth) + ": " + tc.wantNominalText + "\n"; !strings.Contains(friendly, want) {
+						t.Errorf("%s friendly text missing %q:\n%s", label, want, friendly)
+					}
+				}
+			}
+			check("canonical", report)
+
+			edited := report
+			edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+			edited.Streams[0].Fields = append(edited.Streams[0].Fields, Field{Name: "Title", Value: "Edited"})
+			check("legacy-rebuild", edited)
+
+			if tc.wantJSONNominal == "" {
+				explicit := report
+				explicit.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+				explicit.Streams[0].JSON["BitRate"] = "900000"
+				explicitRaw := normalizeText(RenderTextWithOptions([]Report{explicit}, TextRenderOptions{Language: "raw"}))
+				if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 0.088\n"; !strings.Contains(explicitRaw, want) {
+					t.Errorf("explicit BitRate edit raw text missing %q:\n%s", want, explicitRaw)
+				}
+				if got := renderedJSONTrack(t, []Report{explicit}, StreamVideo)["BitRate"]; got != "900000" {
+					t.Errorf("explicit BitRate edit JSON BitRate = %v, want 900000", got)
+				}
+
+				deleted := report
+				deleted.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+				delete(deleted.Streams[0].JSON, "BitRate")
+				if got, exists := renderedJSONTrack(t, []Report{deleted}, StreamVideo)["BitRate"]; exists {
+					t.Errorf("explicit BitRate deletion kept JSON BitRate = %v", got)
+				}
+
+				second, err := AnalyzeFile(buildMP4WithX264(t, tc.x264Options, 987500))
+				if err != nil {
+					t.Fatal(err)
+				}
+				replaced := report
+				replaced.Streams = []Stream{second.Streams[0]}
+				replacedRaw := normalizeText(RenderTextWithOptions([]Report{replaced}, TextRenderOptions{Language: "raw"}))
+				if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 0.078\n"; !strings.Contains(replacedRaw, want) {
+					t.Errorf("same-target replacement raw text missing %q:\n%s", want, replacedRaw)
+				}
+				if want := padRawTextLabel("BitRate/String", 33) + ": 790 Kbps\n"; !strings.Contains(replacedRaw, want) {
+					t.Errorf("same-target replacement raw text missing %q:\n%s", want, replacedRaw)
+				}
+				if got := renderedJSONTrack(t, []Report{replaced}, StreamVideo)["BitRate"]; got != "790000" {
+					t.Errorf("same-target replacement JSON BitRate = %v, want 790000", got)
+				}
+			}
+		})
 	}
 }

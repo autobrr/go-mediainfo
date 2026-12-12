@@ -665,8 +665,14 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 		if width := structured["Width"]; width != "" {
 			appendField("Width/String", formatRawTextCount(width, "pixel"))
 		}
+		if width := structured["Width_Original"]; width != "" {
+			appendField("Width_Original/String", formatRawTextCount(width, "pixel"))
+		}
 		if height := structured["Height"]; height != "" {
 			appendField("Height/String", formatRawTextCount(height, "pixel"))
+		}
+		if height := structured["Height_Original"]; height != "" {
+			appendField("Height_Original/String", formatRawTextCount(height, "pixel"))
 		}
 	}
 	if kind == StreamImage {
@@ -685,10 +691,16 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 		}
 	}
 	if ratio := structured["DisplayAspectRatio"]; ratio != "" {
-		appendField("DisplayAspectRatio/String", formatRawTextAspectRatio(ratio))
+		appendField("DisplayAspectRatio/String", formatDisplayAspectRatioString(ratio))
 	}
 	if ratio := structured["DisplayAspectRatio_Original"]; ratio != "" {
-		appendField("DisplayAspectRatio_Original/Stri", formatRawTextAspectRatio(ratio))
+		appendField("DisplayAspectRatio_Original/Stri", formatDisplayAspectRatioString(ratio))
+	}
+	if kind == StreamVideo {
+		appendField("PixelAspectRatio", structured["PixelAspectRatio"])
+		if rot := formatRotationString(structured["Rotation"]); rot != "" {
+			appendField("Rotation/String", rot)
+		}
 	}
 	appendField("ColorSpace", structured["ColorSpace"])
 	appendField("Channel(s)/String", formatRawTextCount(structured["Channels"], "channel"))
@@ -715,11 +727,7 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 	appendField("MultiView_Layout", structured["MultiView_Layout"])
 	bitsPerPixelFrame := structured["Bits-(Pixel*Frame)"]
 	if bitsPerPixelFrame == "" && kind == StreamVideo {
-		bitRate, _ := strconv.ParseFloat(firstNonEmpty(structured["BitRate"], structured["BitRate_Nominal"]), 64)
-		width, _ := strconv.ParseUint(structured["Width"], 10, 64)
-		height, _ := strconv.ParseUint(structured["Height"], 10, 64)
-		frameRate, _ := strconv.ParseFloat(structured["FrameRate"], 64)
-		bitsPerPixelFrame = formatBitsPerPixelFrame(bitRate, width, height, frameRate)
+		bitsPerPixelFrame = pixelDensityFromFields(func(k string) string { return structured[k] })
 	}
 	appendField("Bits-(Pixel*Frame)", bitsPerPixelFrame)
 	if delay := formatRawTextDelay(structured["Video_Delay"]); delay != "" {
@@ -1312,7 +1320,11 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 			return value
 		}
 	case "CodecID":
-		if value := structured["CodecID"]; value != "" {
+		if value := structured[label]; value != "" {
+			return value
+		}
+	case "PixelAspectRatio":
+		if value, ok := structured[label]; ok {
 			return value
 		}
 	case "UniqueID/String":
@@ -1343,11 +1355,7 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 		}
 	case "Bits-(Pixel*Frame)":
 		if kind == StreamVideo {
-			bitRate, _ := strconv.ParseFloat(firstNonEmpty(structured["BitRate"], structured["BitRate_Nominal"]), 64)
-			width, _ := strconv.ParseUint(structured["Width"], 10, 64)
-			height, _ := strconv.ParseUint(structured["Height"], 10, 64)
-			frameRate, _ := strconv.ParseFloat(structured["FrameRate"], 64)
-			if value := formatBitsPerPixelFrame(bitRate, width, height, frameRate); value != "" {
+			if value := pixelDensityFromFields(func(k string) string { return structured[k] }); value != "" {
 				return value
 			}
 		}
@@ -1358,18 +1366,24 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 		return ""
 	case "Format_Profile":
 		return formatRawTextProfile(kind, structured, display)
+	case "Width_Original/String":
+		if value := structured["Width_Original"]; value != "" {
+			return formatRawTextCount(value, "pixel")
+		}
+	case "Height_Original/String":
+		if value := structured["Height_Original"]; value != "" {
+			return formatRawTextCount(value, "pixel")
+		}
 	case "DisplayAspectRatio/String":
-		if structured["Format"] == "Theora" {
-			return formatRawTextAspectRatio(structured["DisplayAspectRatio"])
+		if value := structured["DisplayAspectRatio"]; value != "" {
+			return formatDisplayAspectRatioString(value)
 		}
-		if value := structured["DisplayAspectRatio"]; value != "" && rawTextAVIVisual(structured) {
-			return formatRawTextAVIAspectRatio(value)
+	case "DisplayAspectRatio_Original/Stri":
+		if value := structured["DisplayAspectRatio_Original"]; value != "" {
+			return formatDisplayAspectRatioString(value)
 		}
-		if value := structured["DisplayAspectRatio"]; value != "" && rawTextMP4Visual(structured) {
-			if formatted := formatRawTextAspectRatio(value); formatted != value {
-				return formatted
-			}
-		}
+	case "Rotation/String":
+		return formatRotationString(structured["Rotation"])
 	case "ScanOrder/String", "ScanOrder_Original/String", "ScanOrder_Stored/String", "ScanType_StoreMethod/String":
 		if value := structured[strings.TrimSuffix(label, "/String")]; value != "" {
 			return value
@@ -1420,34 +1434,6 @@ func rawTextAVIVisual(structured map[string]string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-// rawTextMP4Visual reports whether canonical codec facts identify an MP4
-// visual sample entry whose raw aspect ratio uses named common ratios.
-func rawTextMP4Visual(structured map[string]string) bool {
-	switch strings.ToLower(structured["CodecID"]) {
-	case "avc1", "avc3", "hvc1", "hev1", "mp4v", "vp09":
-		return true
-	default:
-		return false
-	}
-}
-
-// formatRawTextAVIAspectRatio maps AVI header ratios that MediaInfo presents
-// as named display ratios while preserving the shared formatter elsewhere.
-func formatRawTextAVIAspectRatio(value string) string {
-	ratio, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return value
-	}
-	switch {
-	case math.Abs(ratio-5.0/4.0) < 0.01:
-		return "5:4"
-	case math.Abs(ratio-16.0/9.0) < 0.05:
-		return "16:9"
-	default:
-		return formatRawTextAspectRatio(value)
 	}
 }
 

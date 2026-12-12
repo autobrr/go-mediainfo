@@ -713,16 +713,21 @@ func TestParseAV1SequenceHeaderOBUUsesBitstreamColorConfig(t *testing.T) {
 	payload := bits[:(pos+7)/8]
 	obu := append([]byte{0x0A, byte(len(payload))}, payload...)
 
-	got, ok := parseAV1SequenceHeaderOBU(obu)
+	parse := func(data []byte) (av1SequenceInfo, bool) {
+		var probe matroskaVideoProbe
+		probe.consumeAV1(data)
+		return probe.av1, probe.av1Seen
+	}
+	got, ok := parse(obu)
 	if !ok || !got.filmGrainPresent || !got.descriptionPresent || got.colorRange != "Limited" || got.colorPrimaries != "BT.709" || got.transferCharacteristics != "BT.709" || got.matrixCoefficients != "BT.709" {
 		t.Fatalf("AV1 color config = %+v, %v", got, ok)
 	}
 	obu[len(obu)-1] &^= 1 << uint(7-(pos-1)%8)
-	got, ok = parseAV1SequenceHeaderOBU(obu)
+	got, ok = parse(obu)
 	if !ok || got.filmGrainPresent {
 		t.Fatalf("AV1 no-film-grain config = %+v, %v", got, ok)
 	}
-	if got, ok := parseAV1SequenceHeaderOBU(obu[:len(obu)-1]); ok {
+	if got, ok := parse(obu[:len(obu)-1]); ok {
 		t.Fatalf("truncated AV1 sequence header accepted: %+v", got)
 	}
 }

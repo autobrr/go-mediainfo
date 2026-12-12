@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -58,6 +59,8 @@ type SampleInfo struct {
 	hasDolbyVision         bool
 	hevcContainerMastering bool
 	hevcContainerCLL       bool
+	visualGeometry         mp4VisualGeometryInput
+	hasVisualGeometry      bool
 }
 
 // sampleEntryResult contains the canonical and compatibility metadata decoded
@@ -77,6 +80,34 @@ type sampleEntryResult struct {
 	hasDolbyVision         bool
 	hevcContainerMastering bool
 	hevcContainerCLL       bool
+	visualGeometry         mp4VisualGeometryInput
+	hasVisualGeometry      bool
+}
+
+type mp4VisualGeometryInput struct {
+	stsdWidth  uint64
+	stsdHeight uint64
+	hasPasp    bool
+	paspH      uint32
+	paspV      uint32
+	sps        h264SPSInfo
+	tkhd       tkhdInfo
+}
+
+type mp4ResolvedVisualGeometry struct {
+	width          uint64
+	widthOriginal  uint64
+	height         uint64
+	heightOriginal uint64
+	sampledWidth   uint64
+	sampledHeight  uint64
+	storedWidth    uint64
+	storedHeight   uint64
+	par            string
+	parOriginal    string
+	dar            string
+	darOriginal    string
+	rotation       string
 }
 
 // mp4VisualCanonicalFacts carries raw codec configuration values from the MP4
@@ -90,6 +121,9 @@ type mp4VisualCanonicalFacts struct {
 	hasHEVC      bool
 	hevc         hevcConfigInfo
 	sps          h264SPSInfo
+	hasPasp      bool
+	paspH        uint32
+	paspV        uint32
 	encoder      encoderLibrary
 	x265Settings string
 }
@@ -136,6 +170,8 @@ func parseStsdForSample(buf []byte) (SampleInfo, bool) {
 			info.hasDolbyVision = result.hasDolbyVision
 			info.hevcContainerMastering = result.hevcContainerMastering
 			info.hevcContainerCLL = result.hevcContainerCLL
+			info.visualGeometry = result.visualGeometry
+			info.hasVisualGeometry = result.hasVisualGeometry
 		}
 		if isAudioSampleEntry(typ) {
 			result := parseAudioSampleEntry(entry, typ)
@@ -218,7 +254,15 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 	}
 	width := binary.BigEndian.Uint16(entry[32:34])
 	height := binary.BigEndian.Uint16(entry[34:36])
-	canonicalFacts := mp4VisualCanonicalFacts{sampleType: sampleType, width: uint64(width), height: uint64(height)}
+	paspH, paspV, hasPasp := parseMP4Pasp(entry, mp4VisualSampleEntryHeaderSize)
+	canonicalFacts := mp4VisualCanonicalFacts{
+		sampleType: sampleType,
+		width:      uint64(width),
+		height:     uint64(height),
+		hasPasp:    hasPasp,
+		paspH:      paspH,
+		paspV:      paspV,
+	}
 	fields := []Field{
 		{Name: "Codec ID", Value: sampleType},
 	}
@@ -226,21 +270,14 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 	if formatInfo := mapMP4FormatInfo(sampleType); formatInfo != "" {
 		fields = append(fields, Field{Name: "Format/Info", Value: formatInfo})
 	}
-	if width > 0 {
-		fields = append(fields, Field{Name: "Width", Value: formatPixels(uint64(width))})
-	}
-	if height > 0 {
-		fields = append(fields, Field{Name: "Height", Value: formatPixels(uint64(height))})
-	}
-	if width > 0 && height > 0 {
-		if ar := formatAspectRatio(uint64(width), uint64(height)); ar != "" {
-			fields = append(fields, Field{Name: "Display aspect ratio", Value: ar})
-		}
-	}
 	var spsInfo h264SPSInfo
 	var hevcSEI hevcHDRInfo
 	if sampleType == "avc1" || sampleType == "avc3" {
-		if payload, ok := findMP4ChildBox(entry, mp4VisualSampleEntryHeaderSize, "avcC"); ok {
+		payload, ok := findMP4ChildBox(entry, mp4VisualSampleEntryHeaderSize, "avcC")
+		if !ok {
+			payload, ok = findMP4BoxByName(entry, "avcC")
+		}
+		if ok {
 			_, avcFields, parsedSPS, avcInfo := parseAVCConfigDetails(payload)
 			spsInfo = parsedSPS
 			canonicalFacts.hasAVC = true
@@ -248,20 +285,6 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 			canonicalFacts.sps = parsedSPS
 			fields = append(fields, avcFields...)
 			fields = append(fields, Field{Name: "Codec configuration box", Value: "avcC"})
-			// Stored dimensions: mediainfo reports a macroblock-aligned Stored_Height for AVC.
-			storedHeight := spsInfo.CodedHeight
-			if storedHeight == 0 && height > 0 {
-				storedHeight = uint64(height)
-				if storedHeight%16 != 0 {
-					storedHeight = ((storedHeight + 15) / 16) * 16
-				}
-			}
-			if storedHeight > 0 && uint64(height) > 0 && storedHeight != uint64(height) {
-				structuredFacts.Set("Stored_Height", strconv.FormatUint(storedHeight, 10))
-			}
-			if spsInfo.CodedWidth > 0 && uint64(width) > 0 && spsInfo.CodedWidth != uint64(width) {
-				structuredFacts.Set("Stored_Width", strconv.FormatUint(spsInfo.CodedWidth, 10))
-			}
 			if spsInfo.HasColorRange || spsInfo.HasColorDescription {
 				colorSource := "Stream"
 				structuredFacts.Set("colour_description_present", "Yes")
@@ -282,66 +305,6 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 					structuredFacts.Set("matrix_coefficients", spsInfo.MatrixCoefficients)
 					structuredFacts.Set("matrix_coefficients_Source", colorSource)
 				}
-			}
-			if spsInfo.HasSAR && spsInfo.SARWidth > 0 && spsInfo.SARHeight > 0 && spsInfo.SARWidth != spsInfo.SARHeight && width > 0 && height > 0 {
-				par := float64(spsInfo.SARWidth) / float64(spsInfo.SARHeight)
-				structuredFacts.Set("PixelAspectRatio", formatJSONFloat(par))
-				structuredFacts.Set("DisplayAspectRatio_Original", formatJSONFloat((float64(width)/float64(height))*par))
-			}
-			if spsInfo.CodedWidth > uint64(width) && width > 0 && height > 0 {
-				structuredFacts.Set("PixelAspectRatio", "1.000")
-				structuredFacts.Set("DisplayAspectRatio", formatJSONFloat(float64(width)/float64(height)))
-			}
-		} else if payload, ok := findMP4BoxByName(entry, "avcC"); ok {
-			_, avcFields, parsedSPS, avcInfo := parseAVCConfigDetails(payload)
-			spsInfo = parsedSPS
-			canonicalFacts.hasAVC = true
-			canonicalFacts.avc = avcInfo
-			canonicalFacts.sps = parsedSPS
-			fields = append(fields, avcFields...)
-			fields = append(fields, Field{Name: "Codec configuration box", Value: "avcC"})
-			storedHeight := spsInfo.CodedHeight
-			if storedHeight == 0 && height > 0 {
-				storedHeight = uint64(height)
-				if storedHeight%16 != 0 {
-					storedHeight = ((storedHeight + 15) / 16) * 16
-				}
-			}
-			if storedHeight > 0 && uint64(height) > 0 && storedHeight != uint64(height) {
-				structuredFacts.Set("Stored_Height", strconv.FormatUint(storedHeight, 10))
-			}
-			if spsInfo.CodedWidth > 0 && uint64(width) > 0 && spsInfo.CodedWidth != uint64(width) {
-				structuredFacts.Set("Stored_Width", strconv.FormatUint(spsInfo.CodedWidth, 10))
-			}
-			if spsInfo.HasColorRange || spsInfo.HasColorDescription {
-				colorSource := "Stream"
-				structuredFacts.Set("colour_description_present", "Yes")
-				structuredFacts.Set("colour_description_present_Source", colorSource)
-				if spsInfo.ColorRange != "" {
-					structuredFacts.Set("colour_range", spsInfo.ColorRange)
-					structuredFacts.Set("colour_range_Source", colorSource)
-				}
-				if spsInfo.ColorPrimaries != "" {
-					structuredFacts.Set("colour_primaries", spsInfo.ColorPrimaries)
-					structuredFacts.Set("colour_primaries_Source", colorSource)
-				}
-				if spsInfo.TransferCharacteristics != "" {
-					structuredFacts.Set("transfer_characteristics", spsInfo.TransferCharacteristics)
-					structuredFacts.Set("transfer_characteristics_Source", colorSource)
-				}
-				if spsInfo.MatrixCoefficients != "" {
-					structuredFacts.Set("matrix_coefficients", spsInfo.MatrixCoefficients)
-					structuredFacts.Set("matrix_coefficients_Source", colorSource)
-				}
-			}
-			if spsInfo.HasSAR && spsInfo.SARWidth > 0 && spsInfo.SARHeight > 0 && spsInfo.SARWidth != spsInfo.SARHeight && width > 0 && height > 0 {
-				par := float64(spsInfo.SARWidth) / float64(spsInfo.SARHeight)
-				structuredFacts.Set("PixelAspectRatio", formatJSONFloat(par))
-				structuredFacts.Set("DisplayAspectRatio_Original", formatJSONFloat((float64(width)/float64(height))*par))
-			}
-			if spsInfo.CodedWidth > uint64(width) && width > 0 && height > 0 {
-				structuredFacts.Set("PixelAspectRatio", "1.000")
-				structuredFacts.Set("DisplayAspectRatio", formatJSONFloat(float64(width)/float64(height)))
 			}
 		}
 		fields = appendFieldUnique(fields, Field{Name: "Color space", Value: "YUV"})
@@ -358,6 +321,16 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 	} else if sampleType == "vp09" {
 		parseMP4VP9SampleEntry(entry, structuredFacts, &fields)
 	}
+	geomInput := mp4VisualGeometryInput{
+		stsdWidth:  uint64(width),
+		stsdHeight: uint64(height),
+		hasPasp:    hasPasp,
+		paspH:      paspH,
+		paspV:      paspV,
+		sps:        spsInfo,
+	}
+	geo := resolveMP4VisualGeometry(geomInput)
+	fields = applyMP4VisualGeometryToFields(fields, geo)
 	applyMP4ContainerColor(entry, structuredFacts)
 	applyMP4ContainerColorText(&fields, structuredFacts)
 	if sampleType == "vp09" {
@@ -393,10 +366,12 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		fields = append(fields, Field{Name: "Codec ID/Info", Value: info})
 	}
 	result := sampleEntryResult{
-		Fields:        fields,
-		Width:         uint64(width),
-		Height:        uint64(height),
-		canonicalSeed: canonicalMP4VisualSampleSeed(fields, structuredFacts, canonicalFacts),
+		Fields:            fields,
+		Width:             geo.width,
+		Height:            geo.height,
+		canonicalSeed:     canonicalMP4VisualSampleSeed(fields, structuredFacts, canonicalFacts),
+		visualGeometry:    geomInput,
+		hasVisualGeometry: true,
 	}
 	if canonicalFacts.hasHEVC {
 		result.nalLengthSize = canonicalFacts.hevc.nalLengthSize
@@ -486,16 +461,6 @@ func parseMP4VP9SampleEntry(entry []byte, facts *mp4StructuredFacts, fields *[]F
 			streamColor.rangeName = "Limited"
 		}
 		applyMP4ColorFacts(facts, streamColor, "Stream")
-	}
-	if len(entry) >= 36 {
-		width := uint64(binary.BigEndian.Uint16(entry[32:34]))
-		height := uint64(binary.BigEndian.Uint16(entry[34:36]))
-		if width > 0 && height > 0 {
-			facts.Set("PixelAspectRatio", "1.000")
-			ratio := float64(width) / float64(height)
-			facts.Set("DisplayAspectRatio", formatJSONFloat(ratio))
-			*fields = setFieldValue(*fields, "Display aspect ratio", strconv.FormatFloat(ratio, 'f', 3, 64))
-		}
 	}
 }
 
@@ -655,12 +620,12 @@ func parseMP4HEVCSampleEntryDetails(entry []byte, width, height uint64, facts *m
 	fields = append(fields, Field{Name: "Codec configuration box", Value: "hvcC"})
 	fields = append(fields, Field{Name: "Color space", Value: "YUV"})
 
-	// Stored (coded, pre-conformance-crop) dimensions are reported when they differ from
-	// the displayed size, e.g. 1080-line HEVC is coded as 1088 luma samples.
-	if spsInfo.CodedWidth > 0 && width > 0 && spsInfo.CodedWidth != width {
+	// Stored (coded, pre-conformance-crop) dimensions are reported only when the
+	// codec's conformance window crops that axis relative to coded luma samples.
+	if spsInfo.CodedWidth > 0 && spsInfo.Width > 0 && spsInfo.CodedWidth != spsInfo.Width {
 		facts.Set("Stored_Width", strconv.FormatUint(spsInfo.CodedWidth, 10))
 	}
-	if spsInfo.CodedHeight > 0 && height > 0 && spsInfo.CodedHeight != height {
+	if spsInfo.CodedHeight > 0 && spsInfo.Height > 0 && spsInfo.CodedHeight != spsInfo.Height {
 		facts.Set("Stored_Height", strconv.FormatUint(spsInfo.CodedHeight, 10))
 	}
 
@@ -833,24 +798,21 @@ func canonicalMP4VisualSampleSeed(fields []Field, structuredFacts *mp4Structured
 	builder := newCanonicalStreamBuilder(StreamVideo)
 	appendMP4TextOnlyFields(builder, StreamVideo, fields)
 	builder.Fill("CodecID", facts.sampleType, "Codec ID", facts.sampleType)
-	if facts.width > 0 {
-		builder.Fill("Width", strconv.FormatUint(facts.width, 10), "Width", formatPixels(facts.width))
-	}
-	if facts.height > 0 {
-		builder.Fill("Height", strconv.FormatUint(facts.height, 10), "Height", formatPixels(facts.height))
-	}
+	geo := resolveMP4VisualGeometry(mp4VisualGeometryInput{
+		stsdWidth:  facts.width,
+		stsdHeight: facts.height,
+		hasPasp:    facts.hasPasp,
+		paspH:      facts.paspH,
+		paspV:      facts.paspV,
+		sps:        facts.sps,
+	})
+	applyMP4VisualGeometryToBuilder(builder, geo)
 	if ratio := structuredFacts.Get("DisplayAspectRatio"); ratio != "" {
 		display := findField(fields, "Display aspect ratio")
 		if display == "" {
-			display = formatRawTextAspectRatio(ratio)
+			display = formatDisplayAspectRatioString(ratio)
 		}
 		builder.Fill("DisplayAspectRatio", ratio, "Display aspect ratio", display)
-	} else if facts.width > 0 && facts.height > 0 {
-		if display := formatAspectRatio(facts.width, facts.height); display != "" {
-			if ratio, ok := parseRatioFloat(display); ok {
-				builder.Fill("DisplayAspectRatio", formatJSONFloat(ratio), "Display aspect ratio", display)
-			}
-		}
 	}
 	profile := ""
 	level := ""
@@ -1019,7 +981,7 @@ func appendMP4TextOnlyFields(builder *canonicalStreamBuilder, kind StreamKind, f
 }
 
 const (
-	mp4VisualSampleEntryHeaderSize = 78
+	mp4VisualSampleEntryHeaderSize = 86 // includes the 8-byte box header
 	mp4AudioSampleEntryHeaderSize  = 36
 	mp4AudioSampleEntryHeaderAlt   = 28
 )
@@ -1186,12 +1148,11 @@ func readMP4DescriptorLength(buf []byte) (int, int) {
 	return 0, 0
 }
 
-func findMP4ChildBox(entry []byte, start int, name string) ([]byte, bool) {
+func forEachMP4ChildBox(entry []byte, start int, fn func(name string, payload []byte) bool) {
 	if start < 0 || start+8 > len(entry) {
-		return nil, false
+		return
 	}
-	pos := start
-	for pos+8 <= len(entry) {
+	for pos := start; pos+8 <= len(entry); {
 		size := uint64(binary.BigEndian.Uint32(entry[pos : pos+4]))
 		header := uint64(8)
 		switch size {
@@ -1199,20 +1160,32 @@ func findMP4ChildBox(entry []byte, start int, name string) ([]byte, bool) {
 			size = uint64(len(entry) - pos)
 		case 1: // a 64-bit largesize follows the type
 			if pos+16 > len(entry) {
-				return nil, false
+				return
 			}
 			size = binary.BigEndian.Uint64(entry[pos+8 : pos+16])
 			header = 16
 		}
 		if size < header || size > uint64(len(entry)-pos) {
-			return nil, false
+			return
 		}
-		if string(entry[pos+4:pos+8]) == name {
-			return entry[pos+int(header) : pos+int(size)], true
+		if !fn(string(entry[pos+4:pos+8]), entry[pos+int(header):pos+int(size)]) {
+			return
 		}
 		pos += int(size)
 	}
-	return nil, false
+}
+
+func findMP4ChildBox(entry []byte, start int, name string) ([]byte, bool) {
+	var found []byte
+	var ok bool
+	forEachMP4ChildBox(entry, start, func(boxName string, payload []byte) bool {
+		if boxName == name {
+			found, ok = payload, true
+			return false
+		}
+		return true
+	})
+	return found, ok
 }
 
 func parseBtrt(entry []byte, start int) (uint32, uint32, uint32, bool) {
@@ -1235,4 +1208,227 @@ func mapMP4FormatInfo(sampleType string) string {
 
 func mapVideoCodecIDInfo(sampleType string) string {
 	return reportCodecDescription("MPEG-4", StreamVideo, sampleType).Info
+}
+
+// parseMP4Pasp scans visual sample-entry child boxes from start and returns
+// the first valid PixelAspectRatioBox (hSpacing > 0 and vSpacing > 0).
+func parseMP4Pasp(entry []byte, start int) (uint32, uint32, bool) {
+	var h, v uint32
+	var ok bool
+	forEachMP4ChildBox(entry, start, func(name string, payload []byte) bool {
+		if name == "pasp" && len(payload) >= 8 {
+			if hs, vs := binary.BigEndian.Uint32(payload[0:4]), binary.BigEndian.Uint32(payload[4:8]); hs > 0 && vs > 0 {
+				h, v, ok = hs, vs, true
+				return false
+			}
+		}
+		return true
+	})
+	return h, v, ok
+}
+
+// mp4SnapPAR mirrors MediaInfoLib's PixelAspectRatio_Fill rational recovery
+// on a three-decimal filled PAR string (File__Analyze_Streams.cpp).
+func mp4SnapPAR(par float32) float32 {
+	standards := [][2]float32{
+		{12, 11}, {10, 11}, {16, 11}, {16, 15}, {40, 33}, {24, 11},
+		{20, 11}, {32, 11}, {80, 33}, {18, 11}, {15, 11}, {64, 33},
+		{160, 99}, {3, 2}, {2, 1}, {59, 54}, {8, 9},
+	}
+	for _, s := range standards {
+		target := s[0] / s[1]
+		if par > target*0.999 && par < target*1.001 {
+			return target
+		}
+	}
+	if target := float32(4) / float32(3); par > target*0.999 && par < target*1.01 {
+		return target
+	}
+	return par
+}
+
+// resolveMP4VisualGeometry merges stsd, pasp, tkhd and codec SPS snapshots
+// under MediaInfo v23.04 precedence and fill precision (#85/#86/#87/#88).
+func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeometry {
+	var geo mp4ResolvedVisualGeometry
+	codecW, codecH := in.sps.Width, in.sps.Height
+	codedW, codedH := in.sps.CodedWidth, in.sps.CodedHeight
+
+	if in.stsdWidth > 0 {
+		geo.width = in.stsdWidth
+		if codecW > 0 && codecW != in.stsdWidth {
+			geo.widthOriginal = codecW
+		}
+	} else if codecW > 0 {
+		geo.width = codecW
+	}
+	if in.stsdHeight > 0 {
+		geo.height = in.stsdHeight
+		if codecH > 0 && codecH != in.stsdHeight {
+			geo.heightOriginal = codecH
+		}
+	} else if codecH > 0 {
+		geo.height = codecH
+	}
+	if codecW > 0 {
+		geo.sampledWidth = codecW
+	}
+	if codecH > 0 {
+		geo.sampledHeight = codecH
+	}
+	if codedW > 0 && codecW > 0 && codedW != codecW {
+		geo.storedWidth = codedW
+	}
+	if codedH > 0 && codecH > 0 && codedH != codecH {
+		geo.storedHeight = codedH
+	}
+
+	if in.tkhd.HasRotation {
+		geo.rotation = fmt.Sprintf("%.3f", in.tkhd.Rotation)
+	}
+
+	if geo.width == 0 || geo.height == 0 {
+		return geo
+	}
+
+	var codecPARStr, codecDARStr string
+	// Like v23.04, AVC implies square pixels but HEVC needs an explicit VUI SAR.
+	hasCodecAR := codecW > 0 && codecH > 0 && (in.sps.HasSAR || in.sps.HEVCTier == "")
+	if hasCodecAR {
+		codecPAR := 1.0
+		if in.sps.HasSAR && in.sps.SARWidth > 0 && in.sps.SARHeight > 0 {
+			codecPAR = float64(in.sps.SARWidth) / float64(in.sps.SARHeight)
+		}
+		codecPARStr = formatRatio3(codecPAR)
+		codecDARStr = formatRatio3(float64(codecW) * codecPAR / float64(codecH))
+		hasCodecAR = codecPARStr != "" && codecDARStr != ""
+	}
+
+	var containerPARStr, containerDARStr string
+	hasContainerAR := false
+	if in.hasPasp && in.paspH > 0 && in.paspV > 0 {
+		containerPARStr = formatRatio3(float64(float32(in.paspH) / float32(in.paspV)))
+		if filledPAR, err := strconv.ParseFloat(containerPARStr, 32); err == nil && filledPAR > 0 {
+			snapped := mp4SnapPAR(float32(filledPAR))
+			containerDARStr = formatRatio3(float64((float32(geo.width) / float32(geo.height)) * snapped))
+			hasContainerAR = containerPARStr != "" && containerDARStr != ""
+		}
+	}
+	if !hasContainerAR && in.tkhd.HasMatrix && in.tkhd.HasTrackDimensions && in.tkhd.TrackWidth > 0 && in.tkhd.TrackHeight > 0 {
+		denom := float32(in.tkhd.TrackHeight) * float32(in.tkhd.MatrixD)
+		if denom != 0 {
+			tkhdDAR := (float32(in.tkhd.TrackWidth) * float32(in.tkhd.MatrixA)) / denom
+			if tkhdDAR > 0 && !math.IsNaN(float64(tkhdDAR)) && !math.IsInf(float64(tkhdDAR), 0) {
+				const fltEpsilon = 1.1920929e-7
+				eligible := true
+				if in.stsdWidth > 0 && in.stsdHeight > 0 {
+					stsdDAR := float32(in.stsdWidth) / float32(in.stsdHeight)
+					eligible = math.Abs(float64(tkhdDAR-stsdDAR)) >= fltEpsilon
+				}
+				if eligible {
+					containerDARStr = formatRatio3(float64(tkhdDAR))
+					containerPARStr = formatRatio3(float64(tkhdDAR / float32(geo.width) * float32(geo.height)))
+					hasContainerAR = containerPARStr != "" && containerDARStr != ""
+				}
+			}
+		}
+	}
+
+	switch {
+	case hasContainerAR:
+		geo.par = containerPARStr
+		geo.dar = containerDARStr
+		if hasCodecAR {
+			if containerPARStr != codecPARStr {
+				geo.parOriginal = codecPARStr
+			}
+			if containerDARStr != codecDARStr {
+				geo.darOriginal = codecDARStr
+			}
+		}
+	case hasCodecAR:
+		geo.par = codecPARStr
+		geo.dar = codecDARStr
+	default:
+		geo.par = "1.000"
+		geo.dar = formatRatio3(float64(float32(geo.width) / float32(geo.height)))
+	}
+	return geo
+}
+
+type mp4GeometryRow struct {
+	name           fieldName
+	raw            string
+	label, display string
+}
+
+func (geo mp4ResolvedVisualGeometry) rows() []mp4GeometryRow {
+	return []mp4GeometryRow{
+		{"Width", formatUintIfPositive(geo.width), "Width", formatPixels(geo.width)},
+		{"Width_Original", formatUintIfPositive(geo.widthOriginal), "Original width", formatPixels(geo.widthOriginal)},
+		{"Height", formatUintIfPositive(geo.height), "Height", formatPixels(geo.height)},
+		{"Height_Original", formatUintIfPositive(geo.heightOriginal), "Original height", formatPixels(geo.heightOriginal)},
+		{"Sampled_Width", formatUintIfPositive(geo.sampledWidth), "", ""},
+		{"Sampled_Height", formatUintIfPositive(geo.sampledHeight), "", ""},
+		{"Stored_Width", formatUintIfPositive(geo.storedWidth), "", ""},
+		{"Stored_Height", formatUintIfPositive(geo.storedHeight), "", ""},
+		{"PixelAspectRatio", geo.par, "", ""},
+		{"PixelAspectRatio_Original", geo.parOriginal, "", ""},
+		{"DisplayAspectRatio", geo.dar, "Display aspect ratio", formatDisplayAspectRatioString(geo.dar)},
+		{"DisplayAspectRatio_Original", geo.darOriginal, "Original display aspect ratio", formatDisplayAspectRatioString(geo.darOriginal)},
+		{"Rotation", geo.rotation, "Rotation", formatRotationString(geo.rotation)},
+	}
+}
+
+func applyMP4VisualGeometryToFields(fields []Field, geo mp4ResolvedVisualGeometry) []Field {
+	for _, row := range geo.rows() {
+		if row.label == "" {
+			continue
+		}
+		if row.display != "" {
+			fields = setFieldValue(fields, row.label, row.display)
+		} else {
+			fields = slices.DeleteFunc(fields, func(f Field) bool { return f.Name == row.label })
+		}
+	}
+	return fields
+}
+
+func applyMP4VisualGeometryToBuilder(builder *canonicalStreamBuilder, geo mp4ResolvedVisualGeometry) {
+	for _, row := range geo.rows() {
+		if row.raw == "" {
+			continue
+		}
+		if row.display != "" {
+			builder.Fill(row.name, row.raw, row.label, row.display)
+		} else {
+			builder.Structured(row.name, row.raw)
+		}
+	}
+}
+
+func applyMP4VisualGeometryToTrack(track *MP4Track) {
+	if track == nil {
+		return
+	}
+	geo := resolveMP4VisualGeometry(track.visualGeometry)
+	track.Width = geo.width
+	track.Height = geo.height
+	track.Fields = applyMP4VisualGeometryToFields(track.Fields, geo)
+	stream := Stream{Kind: StreamVideo, canonicalSeed: track.canonicalSeed}
+	for _, row := range geo.rows() {
+		if row.raw != "" {
+			replaceCanonicalSeedFill(&stream, row.name, row.raw, row.label, row.display)
+		} else {
+			clearCanonicalSeedField(&stream, row.name, row.label)
+		}
+	}
+	track.canonicalSeed = stream.canonicalSeed
+}
+
+func formatUintIfPositive(v uint64) string {
+	if v == 0 {
+		return ""
+	}
+	return strconv.FormatUint(v, 10)
 }

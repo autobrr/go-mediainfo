@@ -120,17 +120,17 @@ func TestParseMP4HEVCChromaLocSignaled(t *testing.T) {
 }
 
 func TestParseMP4HEVCStoredDimensions(t *testing.T) {
-	// Pretend the displayed size is 320x238 while the coded SPS size is 320x240, so the
-	// (coded) Stored_Height must surface and Stored_Width must not.
+	// Container-only height mismatch (320x238 vs uncropped SPS 320x240) must NOT emit
+	// Stored_Height (#87): Stored_* reflects codec conformance-window cropping only.
 	config := buildHVCCRecord(hevcSPS8bit, nil)
 	entry := buildHEVCSampleEntry(config)
 	extras := &mp4StructuredFacts{}
 	parseMP4HEVCSampleEntry(entry, 320, 238, extras)
-	if extras.Get("Stored_Height") != "240" {
-		t.Errorf("Stored_Height = %q, want 240", extras.Get("Stored_Height"))
+	if extras.Get("Stored_Height") != "" {
+		t.Errorf("Stored_Height = %q, want empty without codec conformance crop", extras.Get("Stored_Height"))
 	}
 	if extras.Get("Stored_Width") != "" {
-		t.Errorf("unexpected Stored_Width %q for matching width", extras.Get("Stored_Width"))
+		t.Errorf("unexpected Stored_Width %q for uncropped width", extras.Get("Stored_Width"))
 	}
 }
 

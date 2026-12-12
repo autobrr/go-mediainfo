@@ -27,6 +27,29 @@ func TestParseMPEG4VOLDefaultMPEGMatrix(t *testing.T) {
 	}
 }
 
+func TestParseMPEG4VisualFGSOmitsUnsupportedGeometry(t *testing.T) {
+	// The FGS header also passes all three ordinary rectangular VOL markers.
+	data := []byte{0, 0, 1, 0x20, 0x09, 0x24, 0x50, 0x3e, 0x8a, 0x78, 0x29, 0x0e, 0xa2}
+	if info := parseMPEG4Visual(data); info.Width != 0 || info.Height != 0 {
+		t.Fatalf("unsupported FGS layout supplied %dx%d", info.Width, info.Height)
+	}
+}
+
+func TestParseMPEG4VisualTruncatedVOLBoundedByNextStartCode(t *testing.T) {
+	// VOL truncated mid-header (after vbv_parameters=1), followed by another start code
+	// whose payload bytes satisfy shape=0, marker bits, and nonzero width/height if read past the boundary.
+	vol := buildMPEG4VOLWithVBV(1, 1, 1, 1)
+	// Truncate after 3 bytes (inside vbv_parameters), then inject a user-data start code
+	// followed by the remaining bytes aligned so shape=0 and geometry markers fall in the next payload.
+	data := append([]byte{0x00, 0x00, 0x01, 0x20}, vol[:3]...)
+	data = append(data, 0x00, 0x00, 0x01, 0xB2)
+	data = append(data, vol[7:]...)
+	info := parseMPEG4Visual(data)
+	if info.Width != 0 || info.Height != 0 {
+		t.Fatalf("truncated VOL read past next start code: got %dx%d, want 0x0", info.Width, info.Height)
+	}
+}
+
 func TestParseMPEG4VOLBufferSizeUsesMediaInfoUnits(t *testing.T) {
 	tests := []struct {
 		name string

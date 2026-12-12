@@ -64,6 +64,7 @@ type Stream struct {
 	mkvHEVCX265Settings      string
 	mkvTrackOffsetNs         int64
 	mkvStereoMode            uint64
+	mkvVideoInfo             matroskaVideoInfo
 	mkvTagFrameCount         bool
 	mkvTagDuration           bool
 	mkvBareTagDuration       bool
@@ -84,6 +85,9 @@ type Stream struct {
 	// rebuilding structured output from the remaining legacy text projection.
 	legacyJSONDeleted    map[string]struct{}
 	legacyJSONRawDeleted map[string]struct{}
+	// legacyRecomputePAR requests implicit PixelAspectRatio recalculation after a
+	// geometry edit even when JSONSkipComputed disables other derived fields.
+	legacyRecomputePAR bool
 	// canonicalSeed retains parser-direct entries until analysis attaches the report store.
 	canonicalSeed []fieldEntry
 	// canonicalPolicy retains format-neutral projection policy until adapters publish legacy flags.
