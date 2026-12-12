@@ -173,12 +173,68 @@ func canonicalStoreForReport(report Report) *fieldStore {
 		// after the new store has already interpreted them.
 		report.General.canonicalPolicy.DVDOrder = version == reportTables26
 		store := reportToFieldStore(report, false)
+		restoreUnchangedCanonicalScalars(store, report)
 		if store.tableVersion == "" {
 			store.tableVersion = version
 		}
 		return store
 	}
 	return reportToFieldStore(report, false)
+}
+
+// restoreUnchangedCanonicalScalars retains each stream's own parser-owned
+// canonical scalar values behind unchanged structured overrides when a legacy
+// rebuild runs.
+func restoreUnchangedCanonicalScalars(store *fieldStore, report Report) {
+	restoreStream := func(rebuilt *storedStream, stream Stream) {
+		if rebuilt == nil || len(stream.canonicalPolicy.CanonicalScalarOverrides) == 0 {
+			return
+		}
+		for key, saved := range stream.canonicalPolicy.CanonicalScalarOverrides {
+			if val, ok := stream.JSON[key]; !ok || val != saved.Override {
+				continue
+			}
+			for index := range rebuilt.Fields {
+				dst := &rebuilt.Fields[index]
+				if !dst.Options.ShowStructured || dst.Node != nil || firstNonEmpty(dst.StructuredKey, string(dst.Name)) != key {
+					continue
+				}
+				if dst.Value.Text == saved.Override {
+					dst.Value.Text = saved.Value
+					dst.Projected = false
+					dst.StructuredOverride = &structuredNode{Kind: structuredString, Text: saved.Override}
+				}
+				break
+			}
+		}
+	}
+	restoreStream(store.stream(0), report.General)
+	for index := range report.Streams {
+		restoreStream(store.stream(streamRef(index+1)), report.Streams[index])
+	}
+}
+
+func canonicalScalarOverrides(stream Stream) map[string]legacyCanonicalScalar {
+	if len(stream.canonicalPolicy.CanonicalScalarOverrides) > 0 {
+		return maps.Clone(stream.canonicalPolicy.CanonicalScalarOverrides)
+	}
+	var overrides map[string]legacyCanonicalScalar
+	for _, entry := range stream.canonicalSeed {
+		if !entry.Options.ShowStructured || entry.Node != nil || entry.Projected ||
+			entry.StructuredOverride == nil || entry.StructuredOverride.Kind != structuredString {
+			continue
+		}
+		key := firstNonEmpty(entry.StructuredKey, string(entry.Name))
+		override := entry.StructuredOverride.Text
+		if entry.Value.Text == "" || entry.Value.Text == override {
+			continue
+		}
+		if overrides == nil {
+			overrides = make(map[string]legacyCanonicalScalar)
+		}
+		overrides[key] = legacyCanonicalScalar{Value: entry.Value.Text, Override: override}
+	}
+	return overrides
 }
 
 // publicReportMutationDelta removes adapter-published map values that callers
@@ -886,8 +942,13 @@ func cloneLegacyStream(stream Stream) Stream {
 	stream.reportStore = nil
 	stream.reportSnapshot = nil
 	tags := matroskaTagIdentities(stream)
+	scalars := canonicalScalarOverrides(stream)
 	stream.canonicalSeed = nil
-	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags, EncoderLibraryDisplaySuffix: stream.canonicalPolicy.EncoderLibraryDisplaySuffix}
+	stream.canonicalPolicy = canonicalStreamPolicy{
+		LegacyTagIdentities:         tags,
+		CanonicalScalarOverrides:    scalars,
+		EncoderLibraryDisplaySuffix: stream.canonicalPolicy.EncoderLibraryDisplaySuffix,
+	}
 	stream.Fields = append([]Field(nil), stream.Fields...)
 	stream.JSON = maps.Clone(stream.JSON)
 	stream.JSONRaw = maps.Clone(stream.JSONRaw)

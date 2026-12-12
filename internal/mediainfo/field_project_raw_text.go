@@ -726,15 +726,7 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 	appendField("MultiView_Layout", structured["MultiView_Layout"])
 	bitsPerPixelFrame := structured["Bits-(Pixel*Frame)"]
 	if bitsPerPixelFrame == "" && kind == StreamVideo {
-		bitRateText := structured["BitRate"]
-		if bitRateText == "" && structured["Format"] != "Theora" {
-			bitRateText = structured["BitRate_Nominal"]
-		}
-		bitRate, _ := strconv.ParseFloat(bitRateText, 64)
-		width, _ := strconv.ParseUint(structured["Width"], 10, 64)
-		height, _ := strconv.ParseUint(structured["Height"], 10, 64)
-		frameRate, _ := strconv.ParseFloat(structured["FrameRate"], 64)
-		bitsPerPixelFrame = formatBitsPerPixelFrame(bitRate, width, height, frameRate)
+		bitsPerPixelFrame = pixelDensityFromFields(func(k string) string { return structured[k] })
 	}
 	appendField("Bits-(Pixel*Frame)", bitsPerPixelFrame)
 	if delay := formatRawTextDelay(structured["Video_Delay"]); delay != "" {
@@ -1358,15 +1350,7 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 		}
 	case "Bits-(Pixel*Frame)":
 		if kind == StreamVideo {
-			bitRateText := structured["BitRate"]
-			if bitRateText == "" && structured["Format"] != "Theora" {
-				bitRateText = structured["BitRate_Nominal"]
-			}
-			bitRate, _ := strconv.ParseFloat(bitRateText, 64)
-			width, _ := strconv.ParseUint(structured["Width"], 10, 64)
-			height, _ := strconv.ParseUint(structured["Height"], 10, 64)
-			frameRate, _ := strconv.ParseFloat(structured["FrameRate"], 64)
-			if value := formatBitsPerPixelFrame(bitRate, width, height, frameRate); value != "" {
+			if value := pixelDensityFromFields(func(k string) string { return structured[k] }); value != "" {
 				return value
 			}
 		}

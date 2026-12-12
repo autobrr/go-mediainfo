@@ -58,10 +58,18 @@ type legacyTagIdentity struct {
 	Label string
 }
 
+// legacyCanonicalScalar retains a parser-owned canonical scalar behind a
+// structured override when legacy cloning drops canonicalSeed.
+type legacyCanonicalScalar struct {
+	Value    string
+	Override string
+}
+
 // canonicalStreamPolicy retains legacy rendering exceptions for canonical snapshots.
 type canonicalStreamPolicy struct {
 	// LegacyTagIdentities retains tag ordering and normalized keys when legacy ingestion discards seeds.
 	LegacyTagIdentities         map[legacyTagRow]legacyTagIdentity
+	CanonicalScalarOverrides    map[string]legacyCanonicalScalar
 	EncoderLibraryDisplaySuffix string
 	SkipStreamOrder             bool
 	SkipComputed                bool

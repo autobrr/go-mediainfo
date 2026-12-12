@@ -828,7 +828,8 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					builder.Fill("Encoded_Library_Settings", trackEncodingSettings, "Encoding settings", trackEncodingSettings)
 				}
 				// MPEG-4/QuickTime: when x264 settings provide a nominal bitrate that is close to the
-				// container-derived bitrate, prefer it (matches official MediaInfo output).
+				// container-derived bitrate, prefer it for BitRate (matches official MediaInfo output)
+				// while keeping pixel density on the measured bitrate across projections (issue #54).
 				if !x264BitrateProcessed && track.Kind == StreamVideo && findField(fields, "Format") == "AVC" {
 					x264BitrateProcessed = true
 					enc := firstNonEmpty(trackEncodingSettings, findField(fields, "Encoding settings"))
@@ -840,15 +841,6 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 								trackFacts.Set("BitRate", bitRateValue)
 								builder.ReplaceText("Bit rate", formatBitrate(x264Bps))
 								builder.OverrideStructured("BitRate", bitRateValue)
-								width := track.Width
-								height := track.Height
-								fps := 0.0
-								if track.SampleCount > 0 && displayDuration > 0 {
-									fps = float64(track.SampleCount) / displayDuration
-								}
-								if bits := formatBitsPerPixelFrame(x264Bps, width, height, fps); bits != "" {
-									builder.ReplaceText("Bits/(Pixel*Frame)", bits)
-								}
 							} else {
 								nominal := strconv.FormatInt(int64(math.Round(x264Bps)), 10)
 								trackFacts.Set("BitRate_Nominal", nominal)

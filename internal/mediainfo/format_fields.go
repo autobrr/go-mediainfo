@@ -131,6 +131,53 @@ func formatBitsPerPixelFrame(bitrate float64, width, height uint64, fps float64)
 	return fmt.Sprintf("%.3f", value)
 }
 
+// pixelDensityFromFields formats Bits/(Pixel*Frame) from canonical field values,
+// preserving full rational frame-rate precision when numerator/denominator match.
+func pixelDensityFromFields(get func(string) string) string {
+	bps, _ := strconv.ParseFloat(get("BitRate"), 64)
+	if bps <= 0 && get("Format") != "Theora" {
+		bps, _ = strconv.ParseFloat(get("BitRate_Nominal"), 64)
+	}
+	w, _ := strconv.ParseUint(get("Width"), 10, 64)
+	h, _ := strconv.ParseUint(get("Height"), 10, 64)
+	fps, _ := strconv.ParseFloat(get("FrameRate"), 64)
+	if fps > 0 {
+		num, numErr := strconv.ParseFloat(get("FrameRate_Num"), 64)
+		den, denErr := strconv.ParseFloat(get("FrameRate_Den"), 64)
+		if numErr == nil && denErr == nil && num > 0 && den > 0 {
+			if ratio := num / den; math.Abs(ratio-fps) < 0.001 {
+				fps = ratio
+			}
+		}
+	}
+	return formatBitsPerPixelFrame(bps, w, h, fps)
+}
+
+// refreshExistingCanonicalPixelDensity recalculates an already-present density
+// field from the stream's current canonical bitrate, dimensions, and frame rate.
+func refreshExistingCanonicalPixelDensity(stream *Stream) {
+	if stream == nil || stream.Kind != StreamVideo {
+		return
+	}
+	structuredDensity, _ := canonicalSeedValue(*stream, "Bits-(Pixel*Frame)")
+	_, hasText := canonicalSeedTextValue(*stream, "Bits/(Pixel*Frame)")
+	if structuredDensity == "" && !hasText {
+		return
+	}
+	density := pixelDensityFromFields(func(name string) string {
+		v, _ := canonicalSeedValue(*stream, fieldName(name))
+		return v
+	})
+	if density == "" {
+		return
+	}
+	if structuredDensity != "" {
+		replaceCanonicalSeedFill(stream, "Bits-(Pixel*Frame)", density, "Bits/(Pixel*Frame)", density)
+	} else {
+		replaceCanonicalSeedText(stream, "Bits/(Pixel*Frame)", density)
+	}
+}
+
 func formatStreamSize(bytes int64, total int64) string {
 	return formatStreamSizeQuantity(bytes, total, true)
 }

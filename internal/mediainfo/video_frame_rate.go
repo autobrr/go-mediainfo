@@ -82,23 +82,7 @@ func normalizeVideoFrameRates(general *Stream, streams []Stream) {
 				}
 				replaceCanonicalSeedText(stream, "Frame rate", display)
 			}
-			bitRate, _ := canonicalSeedValue(*stream, "BitRate")
-			bps, _ := strconv.ParseFloat(bitRate, 64)
-			if bps == 0 {
-				bitRate, _ = canonicalSeedValue(*stream, "BitRate_Nominal")
-				bps, _ = strconv.ParseFloat(bitRate, 64)
-			}
-			width, _ := canonicalSeedValue(*stream, "Width")
-			height, _ := canonicalSeedValue(*stream, "Height")
-			w, _ := strconv.ParseUint(width, 10, 64)
-			h, _ := strconv.ParseUint(height, 10, 64)
-			if density := formatBitsPerPixelFrame(bps, w, h, fps); density != "" {
-				if value, _ := canonicalSeedValue(*stream, "Bits-(Pixel*Frame)"); value != "" {
-					replaceCanonicalSeedFill(stream, "Bits-(Pixel*Frame)", density, "Bits/(Pixel*Frame)", density)
-				} else if _, hasText := canonicalSeedTextValue(*stream, "Bits/(Pixel*Frame)"); hasText {
-					replaceCanonicalSeedText(stream, "Bits/(Pixel*Frame)", density)
-				}
-			}
+			refreshExistingCanonicalPixelDensity(stream)
 		}
 		if changed {
 			refreshCanonicalCompatibilitySnapshot(stream)
