@@ -276,7 +276,7 @@ var parserPresentationFactRows = map[string]string{
 	"Sampled_Height":              "",
 	"Stored_Width":                "",
 	"Stored_Height":               "",
-	"PixelAspectRatio":            "Display aspect ratio",
+	"PixelAspectRatio":            "Pixel aspect ratio",
 	"PixelAspectRatio_Original":   "Original display aspect ratio",
 	"DisplayAspectRatio":          "Display aspect ratio",
 	"DisplayAspectRatio_Original": "Original display aspect ratio",
@@ -319,6 +319,13 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 			}
 		}
 	}
+	// Deleting the published PAR row also deletes its fact, which would otherwise
+	// be derived again from the remaining geometry.
+	const parRow = "Pixel aspect ratio"
+	if stream.Kind == StreamVideo && findField(stream.Fields, parRow) == "" && findField(snapshot.Fields, parRow) != "" &&
+		stream.JSON["PixelAspectRatio"] == snapshot.JSON["PixelAspectRatio"] {
+		delete(stream.JSON, "PixelAspectRatio")
+	}
 	for key := range snapshot.JSON {
 		if _, exists := stream.JSON[key]; !exists {
 			if stream.legacyJSONDeleted == nil {
@@ -348,6 +355,9 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 		"FrameCount": rateEdited || edited("Duration", "Duration"),
 		"PixelAspectRatio": stream.Kind == StreamVideo && (geometryEdited("Display aspect ratio", "DisplayAspectRatio") ||
 			geometryEdited("Width", "Width") || geometryEdited("Height", "Height")),
+	}
+	if derivedStale["PixelAspectRatio"] && findField(stream.Fields, parRow) == findField(snapshot.Fields, parRow) {
+		stream.Fields = slices.DeleteFunc(stream.Fields, func(field Field) bool { return field.Name == parRow })
 	}
 	// Friendly format and language rows cannot recover their canonical facts
 	// (including language suffix case), so keep a fact unless its row was edited.

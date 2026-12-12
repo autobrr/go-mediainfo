@@ -90,14 +90,14 @@ func projectTextStore(store *fieldStore, fallbackRef string) textReportProjectio
 			entries = append(entries, fieldEntry{Name: fieldName(identity), TextLabel: reportFieldLabel(version, identity, identity), Value: fieldValue{Text: value}, Sequence: uint32(len(stream.Fields) + len(entries))})
 			seen[identity] = true
 		}
-		for _, identity := range []string{"Width_Original", "Height_Original", "DisplayAspectRatio_Original", "Rotation", "FrameRate", "FrameRate_Minimum", "FrameRate_Maximum", "BitRate_Maximum", "StreamSize", "TimeCode_Source", "Gop_OpenClosed", "Gop_OpenClosed_FirstFrame", "ScanType_StoreMethod", "ScanOrder", "ScanOrder_Original", "ScanOrder_Stored"} {
+		for _, identity := range []string{"Width_Original", "Height_Original", "PixelAspectRatio", "DisplayAspectRatio_Original", "Rotation", "FrameRate", "FrameRate_Minimum", "FrameRate_Maximum", "BitRate_Maximum", "StreamSize", "TimeCode_Source", "Gop_OpenClosed", "Gop_OpenClosed_FirstFrame", "ScanType_StoreMethod", "ScanOrder", "ScanOrder_Original", "ScanOrder_Stored"} {
 			if values[identity] == "" {
 				continue
 			}
 			if identity == "FrameRate" && stream.Kind != StreamAudio {
 				continue
 			}
-			if (identity == "Width_Original" || identity == "Height_Original" || identity == "DisplayAspectRatio_Original" || identity == "Rotation") && stream.Kind != StreamVideo {
+			if (identity == "Width_Original" || identity == "Height_Original" || identity == "PixelAspectRatio" || identity == "DisplayAspectRatio_Original" || identity == "Rotation") && stream.Kind != StreamVideo {
 				continue
 			}
 			appendDisplay(identity, friendlyReportValue(stream.Kind, identity, values[identity], values, totalSize, version))

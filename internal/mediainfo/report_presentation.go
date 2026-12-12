@@ -89,6 +89,10 @@ func friendlyReportValue(kind StreamKind, identity, display string, values map[s
 			return formatPixels(px)
 		}
 		return display
+	case "PixelAspectRatio":
+		if kind == StreamVideo {
+			return firstNonEmpty(value, display)
+		}
 	case "DisplayAspectRatio", "DisplayAspectRatio_Original":
 		if formatted := formatDisplayAspectRatioString(value); formatted != "" {
 			return formatted
@@ -260,7 +264,7 @@ func reportFormatPresentation(version reportTableVersion, kind StreamKind, value
 // friendlyExistingFieldVisible applies native default visibility to these
 // imported fields while retaining explicit compatibility rows for other fields.
 func friendlyExistingFieldVisible(version reportTableVersion, kind StreamKind, identity string) bool {
-	if kind == StreamVideo && (identity == "Delay" || identity == "Delay_Original" || identity == "ChromaSubsampling_Position" || identity == "PixelAspectRatio") || sourceDelayField(identity) {
+	if kind == StreamVideo && (identity == "Delay" || identity == "Delay_Original" || identity == "ChromaSubsampling_Position") || sourceDelayField(identity) {
 		return reportTextVisible(version, kind, identity)
 	}
 	return true

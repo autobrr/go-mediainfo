@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,7 +154,49 @@ func TestDisplayAspectRatioOriginalProjectionAllRenderersAndLegacy(t *testing.T)
 	}
 }
 
-func TestAVIVideoHidesPARAndUsesSharedNamedDAR(t *testing.T) {
+// assertVideoPAR requires one primary PAR row directly before DAR in every
+// row-based format, or no PAR row when want is empty.
+func assertVideoPAR(t *testing.T, label string, r Report, want string) {
+	t.Helper()
+	const next = "Display aspect ratio"
+	for _, f := range []struct{ name, out, label, row string }{
+		{"friendly", normalizeText(RenderText([]Report{r})), "Pixel aspect ratio", padRight("Pixel aspect ratio", textLabelWidth) + ": " + want + "\n" + next},
+		{"raw", normalizeText(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"})), "\nPixelAspectRatio", "\n" + padRawTextLabel("PixelAspectRatio", 33) + ": " + want + "\nDisplayAspectRatio/String"},
+		{"csv", normalizeText(RenderCSV([]Report{r})), "Pixel aspect ratio", "Pixel aspect ratio," + want + "\n" + next},
+		{"html", normalizeText(RenderHTML([]Report{r})), "Pixel aspect ratio", "<tr><td>Pixel aspect ratio</td><td>" + want + "</td></tr><tr><td>" + next},
+	} {
+		count := strings.Count(strings.ToLower(f.out), strings.ToLower(f.label))
+		if want == "" && count != 0 || want != "" && (count != 1 || !strings.Contains(f.out, f.row)) {
+			t.Errorf("%s %s: want PAR %q once before DAR:\n%s", label, f.name, want, f.out)
+		}
+	}
+}
+
+func TestVideoPixelAspectRatioVisible(t *testing.T) {
+	for _, container := range []string{"Matroska", "MPEG-4", "DVD Video"} {
+		for _, par := range []string{"1.000", "0.999", "1.002", "1.067", ""} {
+			b := newCanonicalStreamBuilder(StreamVideo)
+			if par != "" {
+				b.Structured("PixelAspectRatio", par)
+			}
+			b.Structured("PixelAspectRatio_Original", "1.250")
+			b.Fill("DisplayAspectRatio", "2.195", "Display aspect ratio", "2.2:1")
+			image := newCanonicalStreamBuilder(StreamImage)
+			image.Structured("PixelAspectRatio", "1.000")
+			report := Report{
+				General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: container}}},
+				Streams: []Stream{b.Snapshot(canonicalStreamPolicy{}), image.Snapshot(canonicalStreamPolicy{})},
+			}
+			attachCanonicalStore(&report)
+			assertVideoPAR(t, container+" canonical", report, par)
+			report.Streams = slices.Clone(report.Streams)
+			report.Streams[0].Fields = append(slices.Clone(report.Streams[0].Fields), Field{Name: "Title", Value: "Edited"})
+			assertVideoPAR(t, container+" rebuild", report, par)
+		}
+	}
+}
+
+func TestAVIVideoUsesSharedNamedDAR(t *testing.T) {
 	cases := []struct {
 		name      string
 		w, h      uint32
@@ -176,13 +219,7 @@ func TestAVIVideoHidesPARAndUsesSharedNamedDAR(t *testing.T) {
 
 			friendly := normalizeText(RenderText([]Report{report}))
 			raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
-			csv := RenderCSV([]Report{report})
-			html := RenderHTML([]Report{report})
-			for name, out := range map[string]string{"friendly": friendly, "raw": raw, "csv": csv, "html": html} {
-				if strings.Contains(out, "Pixel aspect ratio") || strings.Contains(out, "PixelAspectRatio") {
-					t.Errorf("%s exposed PAR row:\n%s", name, out)
-				}
-			}
+			assertVideoPAR(t, tc.name, report, "1.000")
 			if !strings.Contains(friendly, padRight("Display aspect ratio", textLabelWidth)+": "+tc.wantLabel+"\n") {
 				t.Errorf("friendly missing DAR %q:\n%s", tc.wantLabel, friendly)
 			}
@@ -200,7 +237,7 @@ func TestAVIVideoHidesPARAndUsesSharedNamedDAR(t *testing.T) {
 		})
 	}
 
-	// Legacy Report with explicit Video "Pixel aspect ratio" must still hide it in text/raw/CSV/HTML while preserving JSON/XML.
+	// An explicit legacy row and its JSON value produce one row.
 	legacy := Report{
 		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "AVI"}}},
 		Streams: []Stream{{
@@ -215,16 +252,7 @@ func TestAVIVideoHidesPARAndUsesSharedNamedDAR(t *testing.T) {
 			JSON: map[string]string{"PixelAspectRatio": "1.000", "DisplayAspectRatio": "1.333"},
 		}},
 	}
-	for name, out := range map[string]string{
-		"friendly": RenderText([]Report{legacy}),
-		"raw":      RenderTextWithOptions([]Report{legacy}, TextRenderOptions{Language: "raw"}),
-		"csv":      RenderCSV([]Report{legacy}),
-		"html":     RenderHTML([]Report{legacy}),
-	} {
-		if strings.Contains(out, "Pixel aspect ratio") || strings.Contains(out, "PixelAspectRatio") {
-			t.Errorf("legacy %s exposed Video PAR:\n%s", name, out)
-		}
-	}
+	assertVideoPAR(t, "legacy", legacy, "1.000")
 	if !strings.Contains(RenderJSON([]Report{legacy}), `"PixelAspectRatio":"1.000"`) {
 		t.Fatalf("legacy JSON dropped PixelAspectRatio")
 	}
@@ -269,7 +297,7 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 			}
 		}
 		for _, forbidden := range []string{
-			"PixelAspectRatio", "Pixel aspect ratio",
+			"PixelAspectRatio",
 			"FrameRate_Num", "FrameRate_Den", "FrameCount",
 			"Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date",
 		} {
@@ -288,14 +316,12 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 				t.Errorf("%s raw Video missing %q:\n%s", label, want, rawVideo)
 			}
 		}
-		if strings.Contains(rawVideo, "PixelAspectRatio") {
-			t.Errorf("%s raw Video leaked PixelAspectRatio:\n%s", label, rawVideo)
-		}
+		assertVideoPAR(t, label, r, "1.000")
 		csv := RenderCSV([]Report{r})
 		if !strings.Contains(csv, "Display aspect ratio,4:3\n") || !strings.Contains(csv, "Bits/(Pixel*Frame),0.132\n") {
 			t.Errorf("%s CSV missing DAR or density:\n%s", label, csv)
 		}
-		if strings.Contains(csv, "Pixel aspect ratio") || strings.Contains(csv, "PixelAspectRatio") || strings.Contains(csv, "FrameRate_Num") {
+		if strings.Contains(csv, "PixelAspectRatio") || strings.Contains(csv, "FrameRate_Num") {
 			t.Errorf("%s CSV leaked hidden field:\n%s", label, csv)
 		}
 		html := RenderHTML([]Report{r})
@@ -1123,6 +1149,7 @@ func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
 		{"", "Width", "640 pixels", "1.325"},
 		{"", "Height", "360 pixels", "0.750"},
 		{"PixelAspectRatio", "Width", "640 pixels", "1.234"},
+		{"", "Pixel aspect ratio", "1.234", "1.234"},
 	} {
 		edited := report
 		edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
@@ -1138,10 +1165,32 @@ func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
 		if got := renderedJSONTrack(t, []Report{edited}, StreamVideo)["PixelAspectRatio"]; got != tc.want {
 			t.Errorf("JSON %q row %q: PAR = %v, want %s", tc.key, tc.row, got, tc.want)
 		}
+		if !strings.Contains(RenderXML([]Report{edited}), "<PixelAspectRatio>"+tc.want+"</PixelAspectRatio>") {
+			t.Errorf("XML %q row %q: want PAR %s", tc.key, tc.row, tc.want)
+		}
+		assertVideoPAR(t, "edit "+tc.key+tc.row, edited, tc.want)
 	}
+	deleted := report
+	deleted.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+	delete(deleted.Streams[0].JSON, "PixelAspectRatio")
+	if got, ok := renderedJSONTrack(t, []Report{deleted}, StreamVideo)["PixelAspectRatio"]; ok {
+		t.Errorf("deleted JSON PAR = %v", got)
+	}
+	assertVideoPAR(t, "deleted JSON keeps the text row", deleted, "1.000")
+	deleted.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+	deleted.Streams[0].Fields = slices.DeleteFunc(deleted.Streams[0].Fields, func(f Field) bool { return f.Name == "Pixel aspect ratio" })
+	if got, ok := renderedJSONTrack(t, []Report{deleted}, StreamVideo)["PixelAspectRatio"]; ok {
+		t.Errorf("deleted row: JSON PAR = %v", got)
+	}
+	assertVideoPAR(t, "deleted row", deleted, "")
 	report.Streams[0].JSONRaw = map[string]string{"Width": "640"}
 	if got := renderedJSONTrack(t, []Report{report}, StreamVideo)["PixelAspectRatio"]; got != "1.325" {
 		t.Errorf("raw width edit: PAR = %v, want 1.325", got)
+	}
+	assertVideoPAR(t, "raw width edit", report, "1.325")
+	for _, value := range []string{"1.234", `"1.234"`} {
+		report.Streams[0].JSONRaw = map[string]string{"PixelAspectRatio": value}
+		assertVideoPAR(t, "raw PAR "+value, report, "1.234")
 	}
 }
 

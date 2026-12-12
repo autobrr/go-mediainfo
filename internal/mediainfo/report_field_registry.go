@@ -134,6 +134,13 @@ func loadReportTables() map[reportTableVersion]*reportVersionTables {
 			}
 		}
 	}
+	// ADR 0003: the numeric Video pixel aspect ratio is shown in text although
+	// both references hide it. Neither reference fills its /String sibling.
+	for _, tables := range result {
+		fields := tables.Kinds[StreamVideo].Fields
+		fields["PixelAspectRatio"] = reportFieldRow{Options: "Y", Label: "Pixel aspect ratio"}
+		delete(fields, "PixelAspectRatio/String")
+	}
 	// The approved Android metadata mapping uses the v26 General OS family,
 	// including its text-only summary and hidden structured components.
 	table, newTable := old.Kinds[StreamGeneral], newer.Kinds[StreamGeneral]

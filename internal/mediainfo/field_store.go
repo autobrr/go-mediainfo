@@ -273,6 +273,12 @@ func (s *fieldStore) appendEntry(stream *storedStream, entry fieldEntry) {
 func storedScalarValues(stream *storedStream) map[string]string {
 	values := make(map[string]string, len(stream.Fields))
 	for _, entry := range stream.Fields {
+		// A public JSONRaw PAR override takes precedence over the old display row.
+		if stream.Kind == StreamVideo && entry.Options.ShowStructured && entry.Node != nil &&
+			firstNonEmpty(entry.StructuredKey, string(entry.Name)) == "PixelAspectRatio" &&
+			(entry.Node.Kind == structuredString || entry.Node.Kind == structuredNumber) {
+			values["PixelAspectRatio"] = entry.Node.Text
+		}
 		if !entry.Options.ShowStructured || entry.Node != nil || entry.Projected {
 			continue
 		}

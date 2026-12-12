@@ -697,6 +697,7 @@ func rawTextStructuredDerivations(version reportTableVersion, kind StreamKind, s
 		appendField("DisplayAspectRatio_Original/Stri", formatDisplayAspectRatioString(ratio))
 	}
 	if kind == StreamVideo {
+		appendField("PixelAspectRatio", structured["PixelAspectRatio"])
 		if rot := formatRotationString(structured["Rotation"]); rot != "" {
 			appendField("Rotation/String", rot)
 		}
@@ -1318,8 +1319,8 @@ func rawTextValue(version reportTableVersion, kind StreamKind, label, display st
 			}
 			return value
 		}
-	case "CodecID":
-		if value := structured["CodecID"]; value != "" {
+	case "CodecID", "PixelAspectRatio":
+		if value := structured[label]; value != "" {
 			return value
 		}
 	case "UniqueID/String":

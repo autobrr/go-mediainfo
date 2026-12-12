@@ -21,6 +21,7 @@ Codec ID                                 : 27
 Duration                                 : 3 s 971 ms
 Width                                    : 640 pixels
 Height                                   : 360 pixels
+Pixel aspect ratio                       : 1.000
 Display aspect ratio                     : 16:9
 Frame rate                               : 29.970 FPS
 Color space                              : YUV
