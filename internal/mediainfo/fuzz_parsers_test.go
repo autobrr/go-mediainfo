@@ -3,10 +3,30 @@ package mediainfo
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
 const fuzzParserMaxBytes = 1 << 20 // 1 MiB
+
+func FuzzMatroskaTheoraVendor(f *testing.F) {
+	f.Add([]byte{2, 255, 5, 29})
+	f.Add([]byte("\x02\x07\x12\x80theora\x81theora\x03\x00\x00\x00abc\x00\x00\x00\x00"))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		vorbisEncoderLibrary(parseMatroskaTheoraVendor(fuzzLimit(data)), StreamVideo)
+	})
+}
+
+func FuzzMPEGVideoEncoderUserData(f *testing.F) {
+	f.Add([]byte("encoded by TMPGEnc (ver. 7)"))
+	f.Add([]byte("GA94caption payload"))
+	f.Add([]byte("build 12"))
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		var parser mpeg2VideoParser
+		parser.consumeEncoderUserData(fuzzLimit(data))
+		parser.finalize()
+	})
+}
 
 func FuzzDetectFormat(f *testing.F) {
 	f.Add([]byte("\x00\x00\x01\xbamoov\x04\x01\x86\x66\xcf\xf8\x00\x00\x01\xbb"))
@@ -20,6 +40,18 @@ func FuzzDetectFormat(f *testing.F) {
 		header := data[:min(len(data), maxSniffBytes)]
 		_ = DetectFormat(header, "fixture.bin")
 		_ = detectFormat(header, "fixture.bin", bytes.NewReader(data), int64(len(data)))
+	})
+}
+
+func FuzzMP4Fragments(f *testing.F) {
+	var fragment, track bytes.Buffer
+	writeMP4Box(&track, "tfhd", []byte{0, 2, 0, 0, 0, 0, 0, 1})
+	writeMP4Box(&track, "trun", []byte{0, 0, 2, 1, 0, 0, 0, 1, 0, 0, 0, 56, 0, 0, 0, 8})
+	writeMP4Box(&fragment, "traf", track.Bytes())
+	f.Add(fragment.Bytes())
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		info := MP4Info{fragmentDefaults: map[uint32]mp4FragmentDefaults{1: {description: 1}}}
+		info.collectMP4Fragment(fuzzLimit(data), 0, 128, []mp4ByteRange{{start: 56, end: 128}}, map[uint32]*MP4Track{1: {sampleDescriptionIndex: 1}})
 	})
 }
 
@@ -85,6 +117,11 @@ func FuzzParseMatroskaContainers(f *testing.F) {
 	f.Add([]byte{}, uint8(128))
 	f.Add([]byte{0x1A, 0x45, 0xDF, 0xA3}, uint8(128))
 	f.Add([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01}, uint8(128))
+	segment := append(buildMatroskaInfo(), buildMatroskaAudioTracks(7)...)
+	segment = append(append(segment, buildMatroskaID(mkvIDCluster)...), 0xFF)
+	segment = append(segment, buildMatroskaElement(mkvIDTimecode, []byte{0})...)
+	segment = append(segment, buildMatroskaElement(mkvIDTags, buildMatroskaEncoderTag(7, "Encoder", "options"))...)
+	f.Add(buildMatroskaElement(mkvIDSegment, segment), uint8(128))
 
 	f.Fuzz(func(t *testing.T, data []byte, speed uint8) {
 		data = fuzzLimit(data)
@@ -521,6 +558,7 @@ func FuzzMP4Metadata(f *testing.F) {
 	items := append(mp4MetaItemForTest("\xa9nam", 1, []byte(" Title ")), mp4MetaItemForTest("covr", 27, bmp)...)
 	var boxed bytes.Buffer
 	writeMP4Box(&boxed, "meta", mp4MetaForTest("mdir", nil, items, true))
+	writeMP4Box(&boxed, "\xa9swr", []byte("\x00\x04\x00\x00test"))
 	f.Add(boxed.Bytes())
 	f.Add(mp4MetaForTest("mdta", []string{"com.android.capture.fps"}, mp4MetaItemForTest(mp4MetaIndexForTest(1), 23, []byte{0x41, 0xf0, 0, 0}), false))
 	f.Add([]byte{})
@@ -531,6 +569,7 @@ func FuzzMP4Metadata(f *testing.F) {
 		budget := embeddedAssetBudget{}
 		_ = parseMP4Meta(data, &budget)
 		_ = parseMP4UserMetadata(data, &embeddedAssetBudget{})
+		parseMP4WritingApp(data, &strings.Builder{}, &embeddedAssetBudget{})
 		_ = parseMP4UnknownUserMetadata(data)
 		_ = validMP4BMPCover(data)
 		var metadata mp4Metadata

@@ -4,6 +4,7 @@ Format,MPEG Audio
 File size,63.4 KiB
 Duration,4 s 32 ms
 Overall bit rate,129 kb/s
+Writing library,LAME3.100
 
 Audio
 Format,MPEG Audio
@@ -14,4 +15,4 @@ Channel(s),1 channel
 Sampling rate,48.0 kHz
 Frame rate,41.667 FPS (1152 SPF)
 Stream size,63.0 KiB (99%)
-
+Writing library,LAME3.100

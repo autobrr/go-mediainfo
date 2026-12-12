@@ -3,6 +3,7 @@ package mediainfo
 import (
 	"encoding/binary"
 	"io"
+	"strings"
 )
 
 const maxMoovSize = int64(16 << 20)
@@ -34,7 +35,9 @@ type MP4Track struct {
 	// SampleBytes is the total byte count described by sample sizes.
 	SampleBytes uint64
 	// SampleSizeHead retains leading sample sizes needed for bounded adjustments.
-	SampleSizeHead []uint32
+	SampleSizeHead         []uint32
+	fragmentSamples        []mp4FragmentSample
+	sampleDescriptionIndex uint32
 	// SampleSizeTail retains trailing sample sizes needed for edit-list trimming.
 	SampleSizeTail []uint32
 	// SampleDelta is the dominant decode-time delta in track timescale units.
@@ -125,6 +128,7 @@ type MP4Info struct {
 	generalExtra        []jsonKV
 	metadata            mp4Metadata
 	handlerManufacturer uint32
+	fragmentDefaults    map[uint32]mp4FragmentDefaults
 }
 
 // mp4Chapter stores one decoded chapter start and title.
@@ -165,6 +169,7 @@ func ParseMP4(r io.ReaderAt, size int64) (MP4Info, bool) {
 				if len(info.General) > 0 {
 					moovInfo.General = append(info.General, moovInfo.General...)
 				}
+				moovInfo.collectAVCFragmentSamples(r, size)
 				return moovInfo, true
 			}
 		}
@@ -212,6 +217,7 @@ func readMP4BoxHeader(r io.ReaderAt, offset, fileSize int64) (boxSize int64, box
 
 // parseMoov parses movie timing, metadata, chapter, and track child boxes.
 func parseMoov(buf []byte) (MP4Info, bool) {
+	var writingApp strings.Builder
 	var offset int64
 	info := MP4Info{}
 	budget := embeddedAssetBudget{}
@@ -247,9 +253,7 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 					info.General = append(info.General, Field{Name: extra.Key, Value: extra.Val})
 				}
 			}
-			if app := parseMP4WritingApp(payload); app != "" {
-				info.General = append(info.General, Field{Name: "Writing application", Value: app})
-			}
+			parseMP4WritingApp(payload, &writingApp, &budget)
 			if desc := parseMP4Description(payload); desc != "" {
 				info.General = append(info.General, Field{Name: "Description", Value: desc})
 			}
@@ -258,7 +262,9 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 			}
 		}
 		if boxType == "meta" {
-			metadata := parseMP4Meta(sliceBox(buf, dataOffset, boxSize-headerSize), &budget)
+			payload := sliceBox(buf, dataOffset, boxSize-headerSize)
+			parseMP4MetaWritingApp(payload, &writingApp, &budget)
+			metadata := parseMP4Meta(payload, &budget)
 			info.metadata.merge(metadata)
 			for _, field := range metadata.fields {
 				info.General = setFieldValue(info.General, field.Name, field.Value)
@@ -270,9 +276,15 @@ func parseMoov(buf []byte) (MP4Info, bool) {
 				info.Tracks = append(info.Tracks, track)
 			}
 		}
+		if boxType == "mvex" {
+			info.fragmentDefaults = parseMP4FragmentDefaults(sliceBox(buf, dataOffset, boxSize-headerSize))
+		}
 		offset += boxSize
 	}
 	markMP4ChapterTracks(info.Tracks)
+	if writingApp.Len() != 0 {
+		info.General = setFieldValue(info.General, "Writing application", writingApp.String())
+	}
 	if info.Container.HasDuration() || len(info.Tracks) > 0 {
 		return info, true
 	}
@@ -506,6 +518,7 @@ func parseMdia(buf []byte, manufacturer *uint32, budget *embeddedAssetBudget) (M
 		Height:                 sampleInfo.Height,
 		canonicalSeed:          append([]fieldEntry(nil), sampleInfo.canonicalSeed...),
 		sampleEntryType:        sampleInfo.SampleEntryType,
+		sampleDescriptionIndex: sampleInfo.sampleDescriptionIndex,
 		nonEmptySampleCount:    sampleInfo.NonEmptySampleCount,
 		chunkOffsetsHead:       append([]uint64(nil), sampleInfo.chunkOffsetsHead...),
 		sampleToChunk:          append([]mp4SampleToChunkEntry(nil), sampleInfo.sampleToChunk...),

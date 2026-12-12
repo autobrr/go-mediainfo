@@ -96,13 +96,20 @@ var canonicalFieldDefinitions = map[fieldName]fieldSpec{
 	"Encoded_Application":        canonicalField("Encoded_Application", "Writing application", fieldMeasureNone, fieldValueString),
 	"Encoded_Library":            canonicalField("Encoded_Library", "Writing library", fieldMeasureNone, fieldValueString),
 	"Encoded_Library_Settings":   canonicalField("Encoded_Library_Settings", "Encoding settings", fieldMeasureNone, fieldValueString),
+
+	"Encoded_Library_CompanyName": structuredMeasuredField("Encoded_Library_CompanyName", fieldMeasureNone, fieldValueString),
+	"Encoded_Library_Name":        structuredMeasuredField("Encoded_Library_Name", fieldMeasureNone, fieldValueString),
+	"Encoded_Library_Version":     structuredMeasuredField("Encoded_Library_Version", fieldMeasureNone, fieldValueString),
+	"Encoded_Library_Date":        structuredMeasuredField("Encoded_Library_Date", fieldMeasureNone, fieldValueString),
 }
 
 // textLabelCanonicalNames resolves legacy display labels to known canonical fields.
 var textLabelCanonicalNames = func() map[string]fieldName {
 	result := make(map[string]fieldName, len(canonicalFieldDefinitions))
 	for name, spec := range canonicalFieldDefinitions {
-		result[spec.TextLabel] = name
+		if spec.TextLabel != "" {
+			result[spec.TextLabel] = name
+		}
 	}
 	return result
 }()

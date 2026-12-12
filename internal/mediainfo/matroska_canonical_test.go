@@ -922,7 +922,7 @@ func TestMatroskaFLACCanonicalSeedTracksStatsAndEncoderTags(t *testing.T) {
 		durationSeconds: 2.5, durationPrec: 9, hasDuration: true,
 		source: "Blu-ray", hasSource: true,
 	}}, 4_096_000)
-	applyMatroskaEncoders(info.Tracks, map[uint64]string{123: "Lavc58.91.100 flac"}, nil)
+	applyMatroskaEncoderTag(&info.Tracks[0], "Lavc58.91.100 flac", "")
 	stream = info.Tracks[0]
 	sortFields(stream.Kind, stream.Fields)
 
@@ -1655,7 +1655,7 @@ func TestMatroskaOpusCanonicalSeedTracksStatsAndEncoderTags(t *testing.T) {
 		durationSeconds: 2.5, durationPrec: 9, hasDuration: true,
 		frameCount: 125, hasFrameCount: true, bitRate: 160_000, hasBitRate: true,
 	}}, 4_096_000)
-	applyMatroskaEncoders(info.Tracks, map[uint64]string{123: "opusenc opus-tools 0.2"}, map[uint64]string{123: "--vbr --bitrate 160"})
+	applyMatroskaEncoderTag(&info.Tracks[0], "opusenc opus-tools 0.2", "--vbr --bitrate 160")
 	stream = info.Tracks[0]
 	sortFields(stream.Kind, stream.Fields)
 
@@ -1979,6 +1979,25 @@ func TestMatroskaMPEG4VisualCanonicalSeedTracksProbeFacts(t *testing.T) {
 	}
 }
 
+func TestMatroskaMPEG4VisualBuildNormalization(t *testing.T) {
+	for _, test := range []struct{ library, display, name, version string }{
+		{"XviD0041", "XviD 1.1.0 (2005-11-22)", "XviD", "1.1.0"},
+		{"XviD0064", "XviD 64", "XviD", "64"},
+		{"DivX503b1025p", "DivX 5.1.1 Beta2 (2003-11)", "DivX", "5.1.1 Beta2"},
+		{"DivX503b9999p", "DivX503b9999p", "", ""},
+	} {
+		stream := Stream{Kind: StreamVideo}
+		applyMatroskaMPEG4VisualProbe(&stream, mpeg4VisualInfo{WritingLibrary: test.library})
+		report := Report{General: Stream{Kind: StreamGeneral}, Streams: []Stream{stream}}
+		refreshCanonicalCompatibilitySnapshot(&report.Streams[0])
+		attachCanonicalStore(&report)
+		reports := []Report{report}
+		assertMatroskaTextRow(t, RenderTextWithOptions(reports, TextRenderOptions{Language: "raw"}), "Encoded_Library/String", test.display)
+		assertMatroskaTextRow(t, RenderText(reports), "Writing library", test.display)
+		assertEncoderLibraryComponents(t, renderedJSONTrack(t, reports, StreamVideo), test.library, test.name, test.version)
+	}
+}
+
 // TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts verifies AVC
 // configuration, TrackEntry, and bounded-probe facts across every renderer.
 func TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts(t *testing.T) {
@@ -2004,7 +2023,7 @@ func TestMatroskaAVCCanonicalSeedTracksConfigurationAndProbeFacts(t *testing.T) 
 	}
 	info := MatroskaInfo{Tracks: []Stream{stream}}
 	applyMatroskaVideoProbes(&info, map[uint64]*matroskaVideoProbe{1: {
-		codec: "AVC", writingLib: "x264 core 164 r3108 31e19f9", encoding: "cabac=1 / ref=4",
+		codec: "AVC", writingLib: "x264 - core 164 r3108 31e19f9", encoding: "cabac=1 / ref=4",
 		sliceCount: 4, timeCode: "00:00:00:00",
 	}})
 	stream = info.Tracks[0]

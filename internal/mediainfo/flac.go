@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const flacUnencodedMD5Label = "MD5 of the unencoded content"
@@ -551,7 +551,7 @@ func parseFLACVorbisComment(buf []byte) (string, []flacTagKV) {
 // members of a LANGUAGE list before normalizing its individual members.
 func parseVorbisCommentPairs(buf []byte) (string, []flacTagKV) {
 	out := []flacTagKV{}
-	if len(buf) < 8 {
+	if len(buf) < 4 {
 		return "", out
 	}
 	rd := buf
@@ -592,14 +592,8 @@ func parseVorbisCommentPairs(buf []byte) (string, []flacTagKV) {
 // fillFLACEncodedLibrary records the Vorbis vendor of a FLAC stream and its
 // libFLAC name, version, and date parts.
 func fillFLACEncodedLibrary(builder *canonicalStreamBuilder, encoder string) {
-	if encoder == "" {
-		return
-	}
-	builder.Fill("Encoded_Library", encoder, "Writing library", encoder)
 	name, version, date := splitFLACEncodedLibrary(encoder)
-	builder.Structured("Encoded_Library_Name", name)
-	builder.Structured("Encoded_Library_Version", version)
-	builder.Structured("Encoded_Library_Date", date)
+	encoderLibrary{raw: encoder, name: name, version: version, date: date}.fill(builder)
 }
 
 func splitFLACEncodedLibrary(value string) (name, version, date string) {
@@ -620,7 +614,9 @@ func splitFLACEncodedLibrary(value string) (name, version, date string) {
 		for j := i + 1; j < len(parts); j++ {
 			p := parts[j]
 			if len(p) == 8 && isAllDigits(p) {
-				date = fmt.Sprintf("%s-%s-%s", p[0:4], p[4:6], p[6:8])
+				if parsed, err := time.Parse("20060102", p); err == nil {
+					date = parsed.Format(time.DateOnly)
+				}
 				break
 			}
 		}

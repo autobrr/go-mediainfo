@@ -59,6 +59,7 @@ func mergeSampleInfo(a, b SampleInfo) SampleInfo {
 	}
 	if b.SampleEntryType != "" {
 		info.SampleEntryType = b.SampleEntryType
+		info.sampleDescriptionIndex = b.sampleDescriptionIndex
 	}
 	if b.NonEmptySampleCount > 0 {
 		info.NonEmptySampleCount = b.NonEmptySampleCount
@@ -77,7 +78,7 @@ func mergeSampleInfo(a, b SampleInfo) SampleInfo {
 		info.avcSPS = b.avcSPS
 		info.avcParameterSets = append([]byte(nil), b.avcParameterSets...)
 	}
-	if b.hevcSEI.x265Seen || b.hevcSEI.hasMastering || b.hevcSEI.maxCLL > 0 || b.hevcSEI.maxFALL > 0 {
+	if b.hevcSEI.x265Library != "" || b.hevcSEI.encoderLibrary != "" || b.hevcSEI.hasMastering || b.hevcSEI.maxCLL > 0 || b.hevcSEI.maxFALL > 0 {
 		info.hevcSEI = b.hevcSEI
 	}
 	if b.hasDolbyVision {

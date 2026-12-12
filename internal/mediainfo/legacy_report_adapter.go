@@ -201,11 +201,19 @@ func publicReportMutationDelta(report Report, snapshot legacyReportState) Report
 // parserPresentationFactRows maps facts whose friendly display cannot recover
 // the original canonical value to the row that displays them.
 var parserPresentationFactRows = map[string]string{
-	"Format":                    "Format",
-	"Format_AdditionalFeatures": "Format",
-	"Format_Profile":            "Format profile",
-	"Language":                  "Language",
-	"Language_More":             "Language, more info",
+	"Format":                      "Format",
+	"Format_AdditionalFeatures":   "Format",
+	"Format_Profile":              "Format profile",
+	"Language":                    "Language",
+	"Language_More":               "Language, more info",
+	"Encoded_Application":         "Writing application",
+	"Encoded_Application_Name":    "Writing application",
+	"Encoded_Application_Version": "Writing application",
+	"Encoded_Library":             "Writing library",
+	"Encoded_Library_CompanyName": "Writing library",
+	"Encoded_Library_Name":        "Writing library",
+	"Encoded_Library_Version":     "Writing library",
+	"Encoded_Library_Date":        "Writing library",
 }
 
 // stripUnchangedSnapshotMaps keeps explicit compatibility-map changes and
@@ -222,6 +230,22 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 	if firstNonEmpty(findField(stream.Fields, "Codec ID"), findField(stream.Fields, "CodecID")) !=
 		firstNonEmpty(findField(snapshot.Fields, "Codec ID"), findField(snapshot.Fields, "CodecID")) {
 		stream.codecIdentity = codecTableIdentity{}
+	}
+	if library := findField(snapshot.Fields, "Writing library"); library != "" && findField(stream.Fields, "Writing library") == library {
+		stream.canonicalPolicy.EncoderLibraryDisplaySuffix = encoderLibraryDisplaySuffix(library, snapshot.JSON)
+		// The unchanged row cannot reintroduce components the producer omitted.
+		if snapshot.JSON["Encoded_Library"] != "" {
+			for _, key := range []string{"Encoded_Library_CompanyName", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Date"} {
+				_, published := snapshot.JSON[key]
+				_, edited := stream.JSON[key]
+				if !published && !edited {
+					if stream.legacyJSONDeleted == nil {
+						stream.legacyJSONDeleted = make(map[string]struct{})
+					}
+					stream.legacyJSONDeleted[key] = struct{}{}
+				}
+			}
+		}
 	}
 	for key := range snapshot.JSON {
 		if _, exists := stream.JSON[key]; !exists {
@@ -290,7 +314,7 @@ func reportToFieldStore(report Report, useCanonicalSeeds bool) *fieldStore {
 		store.streams[generalRef].DirectCanonical = true
 		appendCanonicalSeed(store, generalRef, report.General.canonicalSeed)
 	} else {
-		appendLegacyTextFields(store, generalRef, report.General.Fields)
+		appendLegacyTextFields(store, generalRef, report.General)
 		restoreMatroskaTagIdentities(store.stream(generalRef), report.General)
 		if len(legacyMedia.Tracks) > 0 {
 			fields := filterDeletedLegacyJSONFields(legacyMedia.Tracks[0].Fields, report.General)
@@ -317,7 +341,7 @@ func reportToFieldStore(report Report, useCanonicalSeeds bool) *fieldStore {
 
 			appendCanonicalSeed(store, ref, stream.canonicalSeed)
 		} else {
-			appendLegacyTextFields(store, ref, stream.Fields)
+			appendLegacyTextFields(store, ref, stream)
 			restoreMatroskaTagIdentities(stored, stream)
 		}
 	}
@@ -567,17 +591,27 @@ func fieldStoreToLegacyReport(store *fieldStore) Report {
 }
 
 // appendLegacyTextFields imports legacy display fields as text-only canonical entries.
-func appendLegacyTextFields(store *fieldStore, ref streamRef, fields []Field) {
+func appendLegacyTextFields(store *fieldStore, ref streamRef, source Stream) {
 	stream := store.stream(ref)
-	for _, field := range fields {
+	for _, field := range source.Fields {
 		name, _, known := textFieldName(stream.Kind, field.Name)
+		var suffix string
+		if name == "Encoded_Library" {
+			// A rebuild carries the suffix proven by the published snapshot;
+			// exported-only input proves it from its own current values.
+			suffix = firstNonEmpty(source.canonicalPolicy.EncoderLibraryDisplaySuffix, encoderLibraryDisplaySuffix(field.Value, source.JSON))
+			if suffix != "" {
+				name = "Encoded_Library/String"
+			}
+		}
 		store.appendEntry(stream, fieldEntry{
-			Name:      name,
-			Value:     fieldValue{Text: field.Value},
-			Dynamic:   !known,
-			Options:   fieldOptions{ShowText: true, ValueType: fieldValueString},
-			TextLabel: field.Name,
-			Projected: true,
+			Name:          name,
+			Value:         fieldValue{Text: field.Value},
+			Dynamic:       !known,
+			Options:       fieldOptions{ShowText: true, ValueType: fieldValueString},
+			TextLabel:     field.Name,
+			Projected:     true,
+			DisplaySuffix: suffix,
 		})
 	}
 }
@@ -828,7 +862,7 @@ func cloneLegacyStream(stream Stream) Stream {
 	stream.reportSnapshot = nil
 	tags := matroskaTagIdentities(stream)
 	stream.canonicalSeed = nil
-	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags}
+	stream.canonicalPolicy = canonicalStreamPolicy{LegacyTagIdentities: tags, EncoderLibraryDisplaySuffix: stream.canonicalPolicy.EncoderLibraryDisplaySuffix}
 	stream.Fields = append([]Field(nil), stream.Fields...)
 	stream.JSON = maps.Clone(stream.JSON)
 	stream.JSONRaw = maps.Clone(stream.JSONRaw)

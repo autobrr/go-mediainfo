@@ -57,14 +57,23 @@ func (s matroskaTagSet) sorted() []matroskaTagField {
 	return fields
 }
 
-// set routes normalized fields to General or TrackUID storage. Tags without a
-// Targets element and block-addition targets are intentionally not projected.
-func (s *matroskaScopedTags) set(target matroskaTagTarget, fields []matroskaTagField) {
-	if !target.present || target.blockAddID != 0 {
+// set routes normalized fields to General or TrackUID storage. Encoder tags
+// without a Targets element share the General scope of empty targets, so the
+// last value in physical order wins.
+func (s *matroskaScopedTags) set(target matroskaTagTarget, uid uint64, fields []matroskaTagField) {
+	if !target.present {
+		for _, field := range fields {
+			if matroskaEncoderTagField(field.name) {
+				s.general.set(field)
+			}
+		}
 		return
 	}
-	if target.trackUID == 0 {
+	if uid == 0 {
 		for _, field := range fields {
+			if target.nonTrackSelector && matroskaEncoderTagField(field.name) {
+				continue
+			}
 			s.general.set(field)
 		}
 		return
@@ -72,18 +81,18 @@ func (s *matroskaScopedTags) set(target matroskaTagTarget, fields []matroskaTagF
 	if s.tracks == nil {
 		s.tracks = map[uint64]*matroskaTagSet{}
 	}
-	set := s.tracks[target.trackUID]
+	set := s.tracks[uid]
 	if set == nil {
 		set = &matroskaTagSet{}
-		s.tracks[target.trackUID] = set
+		s.tracks[uid] = set
 	}
 	for _, field := range fields {
 		set.set(field)
 	}
 }
 
-// mergeMatroskaScopedTags fills missing General and per-track fields without
-// replacing values from an earlier, more authoritative parse window.
+// mergeMatroskaScopedTags applies tags in Segment order while retaining
+// the earlier value for fields whose precedence is first-wins.
 func mergeMatroskaScopedTags(dst *matroskaScopedTags, src matroskaScopedTags) {
 	if dst == nil {
 		return
@@ -105,7 +114,8 @@ func mergeMatroskaScopedTags(dst *matroskaScopedTags, src matroskaScopedTags) {
 	}
 }
 
-// mergeMatroskaTagSet copies only normalized names absent from dst.
+// mergeMatroskaTagSet keeps earlier metadata except for encoder tags, whose
+// last occurrence in the parsed file windows wins for each target.
 func mergeMatroskaTagSet(dst *matroskaTagSet, src matroskaTagSet) {
 	fields := make([]matroskaTagField, 0, len(src.values))
 	for _, field := range src.values {
@@ -115,9 +125,42 @@ func mergeMatroskaTagSet(dst *matroskaTagSet, src matroskaTagSet) {
 		return fields[i].order < fields[j].order
 	})
 	for _, field := range fields {
-		if _, exists := dst.values[field.name]; !exists {
+		if _, exists := dst.values[field.name]; !exists || matroskaEncoderTagField(field.name) {
 			dst.set(field)
 		}
+	}
+}
+
+func matroskaEncoderTagField(name string) bool {
+	return name == "Encoded_Library" || name == "Encoded_Library_Settings"
+}
+
+func applyMatroskaGeneralEncoder(general *Stream, muxingApp string, tags matroskaScopedTags) {
+	library := encoderLibrary{raw: muxingApp}
+	if name, version, _ := splitWritingApplication(muxingApp); exposeWritingApplicationComponents(name, version) {
+		library.name, library.version = name, version
+	}
+	var suffix string
+	if value := tags.general.get("Encoded_Library"); value != "" && value != muxingApp {
+		if muxingApp == "" {
+			library.raw = value
+		} else {
+			suffix = " / " + value
+			library.raw += suffix
+		}
+	}
+	library.replace(general)
+	if library.name != "" && suffix != "" {
+		general.canonicalSeed = append(general.canonicalSeed, fieldEntry{
+			Name: "Encoded_Library/String", TextLabel: "Writing library",
+			Value:         fieldValue{Text: library.display("") + suffix},
+			DisplaySuffix: suffix,
+			Options:       fieldOptions{ShowText: true, ValueType: fieldValueString},
+			Sequence:      uint32(len(general.canonicalSeed)),
+		})
+	}
+	if settings := tags.general.get("Encoded_Library_Settings"); settings != "" {
+		replaceCanonicalSeedFill(general, "Encoded_Library_Settings", settings, "Encoding settings", settings)
 	}
 }
 
@@ -401,6 +444,7 @@ func applyMatroskaTrackTags(info *MatroskaInfo) {
 		if set == nil {
 			continue
 		}
+		applyMatroskaEncoderTag(stream, set.get("Encoded_Library"), set.get("Encoded_Library_Settings"))
 		known, dynamic, labels := matroskaTagFieldsForJSON(*set, stream.Kind, nil)
 		for name, value := range known {
 			if !streamHasCanonicalStructuredField(*stream, name) {
@@ -498,6 +542,9 @@ func applyMatroskaGeneralTags(general *Stream, set matroskaTagSet) {
 	sort.Strings(names)
 	for _, name := range names {
 		value := known[name]
+		if matroskaEncoderTagField(name) {
+			continue
+		}
 		if !streamHasCanonicalStructuredField(*general, name) {
 			label := matroskaMetadataLabel(name)
 			display := ""

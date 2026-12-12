@@ -106,6 +106,12 @@ func canonicalMPEGTSFacts(stream *tsStream, fields []Field, values *mpegTSStruct
 
 	fillCanonicalMPEGTSVideoFacts(facts, stream)
 	fillCanonicalMPEGTSAudioFacts(facts, stream, isBDAV)
+	if library := stream.encoder; library.raw != "" {
+		facts.SetCanonical("Encoded_Library", library.raw)
+		facts.SetCanonical("Encoded_Library_Name", library.name)
+		facts.SetCanonical("Encoded_Library_Version", library.version)
+		facts.SetCanonical("Encoded_Library_Date", library.date)
+	}
 	copyMPEGTSFieldFacts(facts, fields)
 	if stream.kind == StreamAudio && facts.Canonical("ChannelLayout") != "" && facts.Canonical("ChannelPositions") == "" {
 		if channels := facts.Canonical("Channels"); channels != "" {
@@ -216,13 +222,6 @@ func copyMPEGTSFieldFacts(facts *canonicalStructuredFacts, fields []Field) {
 			key = "ScanType"
 		case "Scan order":
 			key = "ScanOrder"
-		case "Writing library":
-			value = canonicalEncodedLibrary(value)
-			key = "Encoded_Library"
-			if name, version := splitEncodedLibrary(value); name != "" {
-				setMPEGTSFactIfMissing(facts, "Encoded_Library_Name", name)
-				setMPEGTSFactIfMissing(facts, "Encoded_Library_Version", version)
-			}
 		case "Encoding settings":
 			key = "Encoded_Library_Settings"
 		case "Language":
@@ -387,17 +386,6 @@ func canonicalMPEGTSStructuredValue(name fieldName, value string) string {
 		if milliseconds, ok := decimalSecondsToMilliseconds(value); ok {
 			return milliseconds
 		}
-	}
-	return value
-}
-
-// canonicalEncodedLibrary normalizes x264/x265 library strings for structured output.
-func canonicalEncodedLibrary(value string) string {
-	if strings.HasPrefix(value, "x264 ") && !strings.HasPrefix(value, "x264 - ") {
-		return "x264 - " + strings.TrimPrefix(value, "x264 ")
-	}
-	if strings.HasPrefix(value, "x265 ") && !strings.HasPrefix(value, "x265 - ") {
-		return "x265 - " + strings.TrimPrefix(value, "x265 ")
 	}
 	return value
 }

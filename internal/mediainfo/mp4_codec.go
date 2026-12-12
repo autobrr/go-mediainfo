@@ -42,7 +42,8 @@ type SampleInfo struct {
 	Height        uint64
 	canonicalSeed []fieldEntry
 	// SampleEntryType is the four-character stsd sample-entry code.
-	SampleEntryType string
+	SampleEntryType        string
+	sampleDescriptionIndex uint32
 	// NonEmptySampleCount counts samples whose payload exceeds an empty tx3g record.
 	NonEmptySampleCount    uint64
 	chunkOffsetsHead       []uint64
@@ -89,7 +90,7 @@ type mp4VisualCanonicalFacts struct {
 	hasHEVC      bool
 	hevc         hevcConfigInfo
 	sps          h264SPSInfo
-	x265Library  string
+	encoder      encoderLibrary
 	x265Settings string
 }
 
@@ -112,7 +113,7 @@ func parseStsdForSample(buf []byte) (SampleInfo, bool) {
 		entry := buf[offset : offset+size]
 		typ := string(entry[4:8])
 		format := mapMP4SampleEntry(typ)
-		info := SampleInfo{Format: format, SampleEntryType: typ}
+		info := SampleInfo{Format: format, SampleEntryType: typ, sampleDescriptionIndex: uint32(i) + 1}
 		if isVideoSampleEntry(typ) {
 			result := parseVisualSampleEntry(entry, typ)
 			info.Fields = append(info.Fields, result.Fields...)
@@ -236,9 +237,6 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 			fields = append(fields, Field{Name: "Display aspect ratio", Value: ar})
 		}
 	}
-	if compressor := parseMP4VisualCompressorName(entry); compressor != "" {
-		fields = appendFieldUnique(fields, Field{Name: "Writing library", Value: compressor})
-	}
 	var spsInfo h264SPSInfo
 	var hevcSEI hevcHDRInfo
 	if sampleType == "avc1" || sampleType == "avc3" {
@@ -354,7 +352,7 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		canonicalFacts.hasHEVC = true
 		canonicalFacts.hevc = hevcInfo
 		canonicalFacts.sps = spsInfo
-		canonicalFacts.x265Library = hevcSEI.x265Library
+		canonicalFacts.encoder = hevcEncoderLibrary(hevcSEI)
 		canonicalFacts.x265Settings = hevcSEI.x265Settings
 		fields = append(fields, hevcFields...)
 	} else if sampleType == "vp09" {
@@ -442,19 +440,6 @@ func applyMP4ContainerColorText(fields *[]Field, facts *mp4StructuredFacts) {
 		}
 		*fields = appendFieldUnique(*fields, Field{Name: string(originalKey), Value: original})
 	}
-}
-
-// parseMP4VisualCompressorName decodes the Pascal compressor-name field in a
-// visual sample entry.
-func parseMP4VisualCompressorName(entry []byte) string {
-	if len(entry) < 82 {
-		return ""
-	}
-	length := min(int(entry[50]), 31)
-	if length <= 0 || 51+length > len(entry) {
-		return ""
-	}
-	return strings.TrimSpace(strings.TrimRight(string(entry[51:51+length]), "\x00"))
 }
 
 // parseMP4VP9SampleEntry projects vpcC codec and colour facts for a VP9 visual
@@ -944,20 +929,7 @@ func canonicalMP4VisualSampleSeed(fields []Field, structuredFacts *mp4Structured
 		display := map[string]string{"CBR": "Constant", "VBR": "Variable"}[mode]
 		builder.Fill("BitRate_Mode", mode, "Bit rate mode", display)
 	}
-	if writingLibrary := firstNonEmpty(facts.x265Library, findField(fields, "Writing library")); writingLibrary != "" {
-		encoded := writingLibrary
-		if strings.HasPrefix(encoded, "x264 ") && !strings.HasPrefix(encoded, "x264 - ") {
-			encoded = "x264 - " + strings.TrimPrefix(encoded, "x264 ")
-		}
-		if strings.HasPrefix(encoded, "x265 ") && !strings.HasPrefix(encoded, "x265 - ") {
-			encoded = "x265 - " + strings.TrimPrefix(encoded, "x265 ")
-		}
-		builder.Fill("Encoded_Library", encoded, "Writing library", writingLibrary)
-		if name, version := splitEncodedLibrary(encoded); name != "" {
-			builder.Structured("Encoded_Library_Name", name)
-			builder.Structured("Encoded_Library_Version", version)
-		}
-	}
+	facts.encoder.fill(builder)
 	if settings := firstNonEmpty(facts.x265Settings, findField(fields, "Encoding settings")); settings != "" {
 		builder.Fill("Encoded_Library_Settings", settings, "Encoding settings", settings)
 	}

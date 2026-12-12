@@ -8,13 +8,6 @@ import (
 	"testing"
 )
 
-func TestFindH264WritingLibraryZencoder(t *testing.T) {
-	data := []byte("\x00\x00\x01\x06Zencoder Video Encoding System\x00")
-	if got := findH264WritingLibrary(data); got != "Zencoder Video Encoding System" {
-		t.Fatalf("findH264WritingLibrary()=%q", got)
-	}
-}
-
 func TestMatroskaPreservesLongX264Settings(t *testing.T) {
 	const wantSettings = "cabac=1 / ref=5 / deblock=1:-2:-2 / analyse=0x3:0x133 / me=tesa / subme=11 / " +
 		"psy=1 / fade_compensate=0.00 / psy_rd=1.00:0.00 / mixed_ref=1 / me_range=40 / chroma_me=1 / " +
