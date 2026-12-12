@@ -1106,6 +1106,45 @@ func buildMP4GeometryFileForTest(t *testing.T, tracks []mp4GeometryTrackSpec) st
 	return path
 }
 
+func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
+	sps := buildH264SPSForGeometryTest(848, 480, true, 0, 0, 0, 0, 1, 0, 0)
+	report, err := AnalyzeFile(buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+		id: 1, matrix: identityMP4Matrix(), tkhdW: 848 << 16, tkhdH: 480 << 16,
+		sampleType: "avc1", stsdW: 848, stsdH: 480, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ key, row, value, want string }{
+		{"DisplayAspectRatio", "", "1.333", "0.755"},
+		{"Width", "", "640", "1.325"},
+		{"Height", "", "360", "0.750"},
+		{"", "Display aspect ratio", "4:3", "0.755"},
+		{"", "Width", "640 pixels", "1.325"},
+		{"", "Height", "360 pixels", "0.750"},
+		{"PixelAspectRatio", "Width", "640 pixels", "1.234"},
+	} {
+		edited := report
+		edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+		v := &edited.Streams[0]
+		if tc.row != "" {
+			v.Fields = setFieldValue(v.Fields, tc.row, tc.value)
+		}
+		if tc.key == "PixelAspectRatio" {
+			v.JSON[tc.key] = tc.want
+		} else if tc.key != "" {
+			v.JSON[tc.key] = tc.value
+		}
+		if got := renderedJSONTrack(t, []Report{edited}, StreamVideo)["PixelAspectRatio"]; got != tc.want {
+			t.Errorf("JSON %q row %q: PAR = %v, want %s", tc.key, tc.row, got, tc.want)
+		}
+	}
+	report.Streams[0].JSONRaw = map[string]string{"Width": "640"}
+	if got := renderedJSONTrack(t, []Report{report}, StreamVideo)["PixelAspectRatio"]; got != "1.325" {
+		t.Errorf("raw width edit: PAR = %v, want 1.325", got)
+	}
+}
+
 func TestMP4AspectRatioPrecedenceAndPrecisionIssue85(t *testing.T) {
 	sps4033 := buildH264SPSForGeometryTest(720, 480, true, 0, 0, 0, 0, 5, 0, 0) // SAR 40:33
 	avc4033 := buildAVCCRecordForTest(sps4033)
