@@ -543,6 +543,21 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 			if containerDARStr != codecDARStr {
 				geo.darOriginal = codecDARStr
 			}
+			// Preserve the AVC ratios reported against a distinct explicit display
+			// size and a cropped coded raster, even when rounding hides the difference.
+			sps := facts.sps
+			if sps.HEVCTier == "" && sps.HasSAR && sps.SARWidth > 0 && sps.SARHeight > 0 && sps.SARWidth != sps.SARHeight &&
+				sps.Width > 0 && sps.Height > 0 &&
+				(geo.storedWidth != 0 || geo.storedHeight != 0) && facts.video.hasDisplayWidth && facts.video.hasDisplayHeight &&
+				math.Abs(float64(dispW)/float64(dispH)-float64(sps.Width)/float64(sps.Height)*codecPAR) > 1e-9 {
+				sarW, sarH := uint64(sps.SARWidth), uint64(sps.SARHeight)
+				if geo.parOriginal == "" {
+					geo.parOriginal = formatMatroskaAVCOriginalRatio(sarW, sarH)
+				}
+				if geo.darOriginal == "" {
+					geo.darOriginal = formatMatroskaAVCOriginalRatio(sps.Width*sarW, sps.Height*sarH)
+				}
+			}
 		}
 	case hasCodec:
 		geo.par = codecPARStr
@@ -552,6 +567,12 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 		geo.dar = formatRatio3(float64(float32(width) / float32(height)))
 	}
 	return geo
+}
+
+// The bounded SPS dimensions and SAR terms fit in integer thousandths.
+func formatMatroskaAVCOriginalRatio(numerator, denominator uint64) string {
+	scaled := (numerator*1000 + denominator/2) / denominator
+	return fmt.Sprintf("%d.%03d", scaled/1000, scaled%1000)
 }
 
 // applyMatroskaStaticVideoGeometry records coded dimensions and display

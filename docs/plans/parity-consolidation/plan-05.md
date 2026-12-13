@@ -82,3 +82,15 @@ The four uncompressed AVI streams are C608393 (805×453), C608397 (853×480), C6
 All 58 changed AVC-in-MP4 density values agree with the measured sample bytes multiplied by eight and divided by visible pixels and frame count. The text PAR row described above is a visibility difference. Both CLIs already supply the structured value.
 
 The density audit also found existing limitations. Seven DVD title sets have reset timestamps that can inflate the selected bitrate. Four VOB inputs (C000067, C278344, C282590 and C633497) can use different bitrate stages for friendly and raw density. Agreement with a CLI or a calculation from the reported bitrate does not establish a reliable duration for these files.
+
+### AVC geometry field retention
+
+The maintainer approved restoring 32 values that `7f9bf63` removed relative to main `6ee7ef3`. On those tracks, both saved MediaInfo versions omit the restored fields. The current geometry stays primary. Fallbacks fill only missing fields and leave existing Original and Sampled values intact.
+
+| Container and field | Values | Rule and evidence |
+| --- | ---: | --- |
+| MP4 `DisplayAspectRatio_Original` | 20 | Multiply the sample-entry width-to-height ratio by the exact non-square SPS SAR. Nineteen values also appear as the current primary DAR. C608321 combines 864×470 and 1280:1281 to retain `1.837`, alongside primary `1.778` from the visible 854×480 SPS raster. |
+| MP4 `Stored_Height` | 3 | Use the positive SPS coded height when it differs from the sample-entry height. C608279 and C608321 retain `480` against `stsd` height `470`. C608715 retains `720` against `stsd` height `736`. Each also reports the same number in `Height_Original`. |
+| Matroska `DisplayAspectRatio_Original` / `PixelAspectRatio_Original` | 4 / 5 | Retain ratios from the visible SPS raster and its non-square SAR when the coded raster differs and both explicit display axes give a distinct exact DAR. Retain values that round to the primary ratio, including C633550's Original PAR `1.000`. C003438 retains Original PAR `1.002` alongside the existing Original DAR `1.853`. |
+
+All 27 inputs were compared in JSON, XML, friendly and raw text, CSV and HTML. JSON and XML retain the 32 numeric values. The 24 restored Original DAR values use the existing Original display aspect ratio row in the four row-based formats. Original PAR and Stored Height stay in structured output. Golden samples `sample.mp4`, `sample.mkv` and `sample.ts` still report `Stored_Height=368` in JSON and XML, as on main.

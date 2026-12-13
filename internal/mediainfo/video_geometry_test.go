@@ -766,6 +766,28 @@ func TestMatroskaVideoGeometryCanonicalMergeIssue84(t *testing.T) {
 		}
 	})
 
+	t.Run("cropped_AVC_retains_distinct_exact_ratios_even_when_they_round_equal", func(t *testing.T) {
+		facts := matroskaVideoCanonicalFacts{
+			codecID: "V_MPEG4/ISO/AVC",
+			video: matroskaVideoInfo{
+				pixelWidth: 1280, pixelHeight: 720,
+				displayWidth: 1280, displayHeight: 720, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+			sps: h264SPSInfo{
+				Width: 1280, Height: 720, CodedWidth: 1280, CodedHeight: 736,
+				HasSAR: true, SARWidth: 10000, SARHeight: 9999,
+			},
+		}
+		geo := resolveMatroskaVideoGeometry(facts)
+		if got, want := [4]string{geo.par, geo.dar, geo.parOriginal, geo.darOriginal}, [4]string{"1.000", "1.778", "1.000", "1.778"}; got != want {
+			t.Errorf("primary and Original PAR/DAR = %v, want %v", got, want)
+		}
+		facts.sps.SARWidth, facts.sps.SARHeight = 2001, 2000
+		if got := resolveMatroskaVideoGeometry(facts).parOriginal; got != "1.001" {
+			t.Errorf("Original PAR at the exact midpoint = %q, want 1.001", got)
+		}
+	})
+
 	t.Run("display_units_crop_defaults_and_bounds", func(t *testing.T) {
 		// Unit 0 with one omitted axis defaults to cropped pixel dimension.
 		sOneAxis := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
@@ -1509,10 +1531,10 @@ func TestMP4AspectRatioPrecedenceAndPrecisionIssue85(t *testing.T) {
 		wantText  string
 		wantOText string
 	}{
-		{"pasp_40_33_matches_codec_no_original", [][2]uint32{{40, 33}}, 640 << 16, "1.212", "1.818", "", "", "16:9", ""},
+		{"pasp_40_33_matches_codec_retains_original", [][2]uint32{{40, 33}}, 640 << 16, "1.212", "1.818", "", "1.818", "16:9", "16:9"},
 		{"pasp_1_1_overrides_tkhd_and_demotes_codec", [][2]uint32{{1, 1}}, 640 << 16, "1.000", "1.500", "1.212", "1.818", "3:2", "16:9"},
 		{"no_pasp_uses_tkhd_640x480_demotes_codec", nil, 640 << 16, "0.889", "1.333", "1.212", "1.818", "4:3", "16:9"},
-		{"no_pasp_matching_tkhd_720x480_keeps_codec_no_original", nil, 720 << 16, "1.212", "1.818", "", "", "16:9", ""},
+		{"no_pasp_matching_tkhd_720x480_keeps_codec_and_original", nil, 720 << 16, "1.212", "1.818", "", "1.818", "16:9", "16:9"},
 		{"valid_pasp_survives_trailing_invalid_pasp", [][2]uint32{{1, 1}, {0, 0}, {0xFFFFFFFF, 0xFFFFFFFF}}, 640 << 16, "1.000", "1.500", "1.212", "1.818", "3:2", "16:9"},
 	}
 	for _, tc := range controls {
@@ -1540,12 +1562,8 @@ func TestMP4AspectRatioPrecedenceAndPrecisionIssue85(t *testing.T) {
 			if !strings.Contains(friendly, padRight("Display aspect ratio", textLabelWidth)+": "+tc.wantText+"\n") {
 				t.Errorf("friendly missing DAR %q:\n%s", tc.wantText, friendly)
 			}
-			if tc.wantOText != "" {
-				if !strings.Contains(friendly, padRight("Original display aspect ratio", textLabelWidth)+": "+tc.wantOText+"\n") {
-					t.Errorf("friendly missing Original DAR %q:\n%s", tc.wantOText, friendly)
-				}
-			} else if strings.Contains(friendly, "Original display aspect ratio") {
-				t.Errorf("friendly unexpectedly emitted Original DAR:\n%s", friendly)
+			if !strings.Contains(friendly, padRight("Original display aspect ratio", textLabelWidth)+": "+tc.wantOText+"\n") {
+				t.Errorf("friendly missing Original DAR %q:\n%s", tc.wantOText, friendly)
 			}
 		})
 	}
@@ -1768,7 +1786,7 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 			"Height":                      "470",
 			"Height_Original":             "480",
 			"Stored_Width":                "864",
-			"Stored_Height":               "",
+			"Stored_Height":               "480",
 			"Sampled_Width":               "854",
 			"Sampled_Height":              "480",
 			"PixelAspectRatio":            "1.000",
@@ -1796,17 +1814,14 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 			padRawTextLabel("Height_Original/String", 33)+": 480 pixel\n",
 		)
 		xmlOut := RenderXML([]Report{report})
-		for _, want := range []string{"<Width>864</Width>", "<Width_Original>854</Width_Original>", "<Height>470</Height>", "<Height_Original>480</Height_Original>", "<Stored_Width>864</Stored_Width>", "<Sampled_Width>854</Sampled_Width>", "<Sampled_Height>480</Sampled_Height>"} {
+		for _, want := range []string{"<Width>864</Width>", "<Width_Original>854</Width_Original>", "<Height>470</Height>", "<Height_Original>480</Height_Original>", "<Stored_Width>864</Stored_Width>", "<Stored_Height>480</Stored_Height>", "<Sampled_Width>854</Sampled_Width>", "<Sampled_Height>480</Sampled_Height>"} {
 			if !strings.Contains(xmlOut, want) {
 				t.Errorf("XML missing %s", want)
 			}
 		}
-		if strings.Contains(xmlOut, "<Stored_Height>") {
-			t.Errorf("XML unexpectedly emitted Stored_Height:\n%s", xmlOut)
-		}
 	})
 
-	t.Run("C608715_height_only_conflict_without_codec_crop_omits_stored", func(t *testing.T) {
+	t.Run("C608715_height_only_conflict_without_codec_crop_retains_stored", func(t *testing.T) {
 		sps := buildH264SPSForGeometryTest(1280, 720, true, 0, 0, 0, 0, 1, 0, 0) // explicit VUI SAR 1:1
 		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
 			id: 1, matrix: identityMP4Matrix(), tkhdW: 1280 << 16, tkhdH: 736 << 16,
@@ -1823,7 +1838,7 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 			"Height":             "736",
 			"Height_Original":    "720",
 			"Stored_Width":       "",
-			"Stored_Height":      "",
+			"Stored_Height":      "720",
 			"Sampled_Width":      "1280",
 			"Sampled_Height":     "720",
 			"PixelAspectRatio":   "1.000",
@@ -1848,6 +1863,17 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 		v := report.Streams[0]
 		if v.JSON["PixelAspectRatio"] != "0.999" || v.JSON["DisplayAspectRatio"] != "1.778" {
 			t.Fatalf("C608321 PAR/DAR = %s/%s, want 0.999/1.778", v.JSON["PixelAspectRatio"], v.JSON["DisplayAspectRatio"])
+		}
+		for key, want := range map[string]string{"DisplayAspectRatio_Original": "1.837", "Height_Original": "480", "Stored_Height": "480"} {
+			if got := v.JSON[key]; got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+		report.Streams[0] = cloneLegacyStream(v)
+		report.Streams[0].Fields = setFieldValue(report.Streams[0].Fields, "Display aspect ratio", "4:3")
+		edited := renderedJSONTrack(t, []Report{report}, StreamVideo)
+		if edited["DisplayAspectRatio"] != "1.333" || edited["DisplayAspectRatio_Original"] != "1.837" || edited["Stored_Height"] != "480" {
+			t.Errorf("edited primary DAR = %v, retained Original DAR = %v / Stored Height = %v", edited["DisplayAspectRatio"], edited["DisplayAspectRatio_Original"], edited["Stored_Height"])
 		}
 	})
 

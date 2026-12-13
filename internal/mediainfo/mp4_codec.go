@@ -89,6 +89,7 @@ type mp4VisualGeometryInput struct {
 	stsdHeight    uint64
 	sampledWidth  uint64
 	sampledHeight uint64
+	hasAVC        bool
 	hasPasp       bool
 	paspH         uint32
 	paspV         uint32
@@ -330,6 +331,7 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		parseMP4VP9SampleEntry(entry, structuredFacts, &fields)
 	}
 	canonicalFacts.sps = spsInfo
+	geomInput.hasAVC = canonicalFacts.hasAVC
 	geomInput.sps = spsInfo
 	geo := resolveMP4VisualGeometry(geomInput)
 	fields = applyMP4VisualGeometryToFields(fields, geo)
@@ -1305,6 +1307,9 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 	}
 	if codedH > 0 && codecH > 0 && codedH != codecH {
 		geo.storedHeight = codedH
+	} else if in.hasAVC && codedH > 0 && in.stsdHeight > 0 && codedH != in.stsdHeight {
+		// A container height mismatch can also fill Stored_Height for AVC.
+		geo.storedHeight = codedH
 	}
 
 	if in.tkhd.HasRotation {
@@ -1315,11 +1320,11 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 		return geo
 	}
 
+	codecPAR := 1.0
 	var codecPARStr, codecDARStr string
 	// Like v23.04, AVC implies square pixels but HEVC needs an explicit VUI SAR.
 	hasCodecAR := codecW > 0 && codecH > 0 && (in.sps.HasSAR || in.sps.HEVCTier == "")
 	if hasCodecAR {
-		codecPAR := 1.0
 		if in.sps.HasSAR && in.sps.SARWidth > 0 && in.sps.SARHeight > 0 {
 			codecPAR = float64(in.sps.SARWidth) / float64(in.sps.SARHeight)
 		}
@@ -1376,6 +1381,11 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 	default:
 		geo.par = "1.000"
 		geo.dar = formatRatio3(float64(float32(geo.width) / float32(geo.height)))
+	}
+	// Keep the historical sample-entry DAR adjusted by the exact AVC SAR as
+	// a fallback. The codec-visible or container DAR selected above still wins.
+	if geo.darOriginal == "" && in.hasAVC && in.stsdWidth > 0 && in.stsdHeight > 0 && codecPAR != 1 {
+		geo.darOriginal = formatRatio3(float64(in.stsdWidth) / float64(in.stsdHeight) * codecPAR)
 	}
 	return geo
 }
