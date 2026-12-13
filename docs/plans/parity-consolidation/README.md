@@ -104,6 +104,7 @@ For corpus work in this initiative, follow the owner-approved [#81 corpus-valida
 - At the merge-ready head, freshly run both the Go base and candidate on every available original in all three corpora. List each changed file outside the witnesses with a one-line reason; an unexplained change blocks acceptance. Keep inventories and results separate without reducing their counts.
 - Reuse frozen official outputs with verified reference identity and compatible options. Recapture affected files only when the reference binary, version or command options change. If saved DVD witness captures used `--File_TestContinuousFileNames=0`, recapture those witnesses once with v26.10 and the current options. Unknown capture options remain an explicit evidence gap until verified.
 - Every selected file gets text, raw text, raw JSON and raw XML, including the base/candidate corpus captures. Check HTML, CSV or OLDXML when the PR changes the corresponding rendering behavior. Keep actual argv and normalization explicit; output names alone do not establish equivalent modes.
+- For PR work on any plan in this initiative, include the [repository golden samples](#repository-golden-samples) in both targeted and merge-ready corpus checks.
 
 **For every new run, use the current applicable [AGENTS command options](../../../AGENTS.md#parity-harness), including `--ParseSpeed=0.5` for official captures. Do not pass `--File_TestContinuousFileNames=0`; retain the normal DVD title-set joining behavior.** Record these options for base, candidate and any official recapture.
 
@@ -118,6 +119,14 @@ Write issue-specific regressions first, preserve meaningful public reconstructio
 Public evidence consists of sanitized sample IDs, necessary numeric results, tested identities, checks and limitations linked from the owning issue/PR. Media, filenames, paths, release names, private metadata and the sample map remain private. A plan or issue inventory is not a fresh media reproduction. Subset success is not a full-corpus or complete-native-parity claim. The historical October count is 3,173, #261 records 403 music files, and the Matroska AV1 inventory has three originals. Verify each current manifest and report actual execution counts.
 
 Assess substantive automated and maintainer feedback against source, policy and actual evidence; record justified fixes or dispositions. Revalidate affected behavior changes before publication and complete the corpus comparison at the merge-ready head. Manual review scheduling follows current owner instructions; this documentation does not request a bot review or authorize manual review commands.
+
+### Repository golden samples
+
+Use all 11 inputs in the [golden sample inventory](../../../samples/README.md) as supplementary controls. Verify the listed sample SHA-256 identities before capturing and preserve the sample bytes throughout plan work.
+
+[`internal/mediainfo/testdata/golden/`](../../../internal/mediainfo/testdata/golden/) holds existing expectations for all 11 samples and six formats (friendly text, raw text, raw JSON, raw XML, CSV and HTML). Compare them with the applicable verified official CLI (v23.04 for non-DVD, v26.10 for DVD), accounting for documented deliberate differences and harness normalization; do not assume the existing expectations already match upstream.
+
+On the same inputs, capture both the Go base and candidate in all six formats, compare them to each other and to `testdata/golden`, and run `go test ./internal/mediainfo -run '^TestGoldenOutputs$' -count=1`. Record the revision, commands, normalization, passing/failing subtest counts, any pre-existing known mismatches versus regressions, and explained differences in the run record. Justify any expectation change with exact sample, format, field, ordering and reference or accepted measured-fact evidence. Missing fixtures or expectations and unexplained regressions block acceptance. Record the golden results and counts separately from the original October, music and Matroska AV1 inventories.
 
 ### Acceptance matrix and PR checklist
 
@@ -134,6 +143,7 @@ Before publishing or updating a plan's PR, record:
 - [ ] Accepted scope and meaningful negative/preservation cases map to actual parser/finalization/projection paths; public edits and render order are covered where affected.
 - [ ] Selected files have the four required outputs, plus affected renderer formats, with exact identity/value/cardinality/order assertions.
 - [ ] Targeted witness/control comparisons use the pinned official results; affected review fixes are rechecked. Merge-ready base/candidate Go captures cover all three available corpora and explain every non-witness change.
+- [ ] Golden checks cover the 11 pinned samples in all six formats against `testdata/golden` and the applicable verified upstream reference, with fresh base/candidate captures, exact subtest results and explained changes.
 - [ ] Original October, music and Matroska AV1 witness coverage, generated/derived evidence, source/reference/executable identities, actual argv/exits and all access/execution gaps are separate and accurate.
 - [ ] Regressions, applicable repository checks and independent review cover the final change; reused evidence and failed/interrupted attempts are clearly identified.
 - [ ] AGENTS/ADR changes or unchanged rationale are explained. No new output convention, scope approval, reference policy or native blocker is inferred from passing tests.
