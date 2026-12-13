@@ -385,6 +385,14 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 		{"rate_fraction", "23.976 (24000/1001) FPS", bitRate, "0.165", func(s *Stream) {
 			s.JSON["FrameRate"], s.JSON["FrameRate_Num"], s.JSON["FrameRate_Den"] = "23.976", "24000", "1001"
 		}},
+		// Formats other than Theora divide density by the fraction; the decimal rate gives 513.229.
+		{"rate_fraction_raw", "23.976 (24000/1001) FPS", "3 150 kb/s", "513.228", func(s *Stream) {
+			s.JSON["Format"] = "AVC"
+			s.JSONRaw = map[string]string{
+				"Width": "16", "Height": "16", "BitRate": "3150124",
+				"FrameRate": "23.976", "FrameRate_Num": "24000", "FrameRate_Den": `"1001"`,
+			}
+		}},
 		{"replacement_parser_override", rate, bitRate, "0.133", func(s *Stream) {
 			s.JSON["BitRate"] = "474100"
 			s.canonicalPolicy.CanonicalScalarOverrides = map[string]legacyCanonicalScalar{"BitRate": {Value: "478000", Override: "474100"}}
