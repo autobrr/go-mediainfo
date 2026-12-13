@@ -36,16 +36,19 @@ func parseMP4FragmentDefaults(mvex []byte) map[uint32]mp4FragmentDefaults {
 	return defaults
 }
 
-// collectAVCFragmentSamples indexes only the bounded encoder probe window.
+// collectFragmentSamples indexes only the bounded codec probe window.
 // Fragment offsets must resolve inside a local mdat before they can be used.
-func (info *MP4Info) collectAVCFragmentSamples(r io.ReaderAt, fileSize int64) {
+func (info *MP4Info) collectFragmentSamples(r io.ReaderAt, fileSize int64) {
 	if len(info.fragmentDefaults) == 0 {
 		return
 	}
 	tracks := make(map[uint32]*MP4Track)
 	for i := range info.Tracks {
 		track := &info.Tracks[i]
-		if track.ID != 0 && track.avcNALLengthSize > 0 && len(track.SampleSizeHead) < mp4SampleSizeHeadMax {
+		isVP9 := track.Kind == StreamVideo && track.Format == "VP9"
+		// HEVC needs its samples only when hvcC leaves the SPS in-band.
+		isInbandHEVC := track.hevcNALLengthSize > 0 && track.visualGeometry.sps.Width == 0
+		if track.ID != 0 && (track.avcNALLengthSize > 0 || isVP9 || isInbandHEVC) && len(track.SampleSizeHead) < mp4SampleSizeHeadMax {
 			tracks[track.ID] = track
 		}
 	}

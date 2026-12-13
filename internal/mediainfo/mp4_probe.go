@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"iter"
 	"strconv"
 	"strings"
 )
@@ -69,6 +70,37 @@ func readMP4SampleHead(reader io.ReaderAt, track MP4Track, limit int) [][]byte {
 	return result
 }
 
+// mp4ProbeSamples yields up to limit samples from the sample table and then the
+// fragment index, within one byte budget.
+func mp4ProbeSamples(reader io.ReaderAt, track MP4Track, limit int) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		budget := mp4CodecProbeBytes
+		samples := readMP4SampleHead(reader, track, limit)
+		for _, sample := range samples {
+			budget -= len(sample)
+			if !yield(sample) {
+				return
+			}
+		}
+		if reader == nil {
+			return
+		}
+		for _, span := range track.fragmentSamples[:min(len(track.fragmentSamples), limit-len(samples))] {
+			if int64(span.size) > int64(budget) {
+				return
+			}
+			sample := make([]byte, span.size)
+			if _, err := reader.ReadAt(sample, span.offset); err != nil {
+				return
+			}
+			budget -= len(sample)
+			if !yield(sample) {
+				return
+			}
+		}
+	}
+}
+
 // mp4SamplesPerChunk resolves the stsc run active for one one-based chunk.
 func mp4SamplesPerChunk(entries []mp4SampleToChunkEntry, chunk uint32) uint32 {
 	var result uint32
@@ -109,19 +141,27 @@ func probeMP4AC3(reader io.ReaderAt, track MP4Track) (ac3Info, bool) {
 }
 
 // probeMP4HEVC merges configuration-record SEI with a bounded prefix of
-// length-prefixed HEVC samples.
-func probeMP4HEVC(reader io.ReaderAt, track MP4Track) hevcHDRInfo {
+// length-prefixed HEVC samples. It also returns the first in-band SPS.
+func probeMP4HEVC(reader io.ReaderAt, track MP4Track) (hevcHDRInfo, h264SPSInfo) {
 	result := track.hevcSEI
+	var sps h264SPSInfo
 	if track.hevcNALLengthSize <= 0 {
-		return result
+		return result, sps
 	}
-	for _, sample := range readMP4SampleHead(reader, track, mp4CodecProbeSamples) {
-		parseHEVCSampleHDR(sample, track.hevcNALLengthSize, &result)
+	info := &result
+	for sample := range mp4ProbeSamples(reader, track, mp4CodecProbeSamples) {
+		if parsed, ok := parseHEVCSampleHDR(sample, track.hevcNALLengthSize, info); ok && sps.Width == 0 {
+			sps = parsed
+		}
 		if result.hasMastering && result.maxCLL > 0 && result.maxFALL > 0 && result.x265Seen {
-			break
+			if sps.Width > 0 {
+				break
+			}
+			// The SEI result is complete. Later samples supply only the SPS.
+			info = &hevcHDRInfo{}
 		}
 	}
-	return result
+	return result, sps
 }
 
 // probeMP4AVC extracts x264 metadata, the first pic-timing clock timestamp,
@@ -183,6 +223,17 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 	}
 	result.gopM, result.gopN, result.hasGOP = inferH264GOP(annexB)
 	return result
+}
+
+// probeMP4VP9Dimensions extracts coded frame dimensions from the first valid
+// VP9 keyframe header in a bounded prefix of samples.
+func probeMP4VP9Dimensions(reader io.ReaderAt, track MP4Track) (uint64, uint64, bool) {
+	for sample := range mp4ProbeSamples(reader, track, 8) {
+		if info, ok := parseVP9FrameHeader(sample); ok && info.width > 0 && info.height > 0 {
+			return uint64(info.width), uint64(info.height), true
+		}
+	}
+	return 0, 0, false
 }
 
 // applyMP4HEVCProbe projects stream- and container-derived HEVC encoder, HDR,

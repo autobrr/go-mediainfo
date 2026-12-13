@@ -199,8 +199,6 @@ func finalizeComputedStreamFacts(store *fieldStore, ref streamRef) {
 	if widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
 		return
 	}
-	fillGeneratedStructured(store, ref, "Sampled_Width", trimFloat(width))
-	fillGeneratedStructured(store, ref, "Sampled_Height", trimFloat(height))
 	if hasStoredField(stream, "PixelAspectRatio") {
 		return
 	}

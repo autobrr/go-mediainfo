@@ -72,9 +72,8 @@ func parseHEVCSPS(nal []byte) h264SPSInfo {
 	if !ok {
 		return h264SPSInfo{}
 	}
-	separateColourPlane := false
 	if chromaFormatIDC == 3 {
-		separateColourPlane = br.readBitsValue(1) == 1
+		br.readBitsValue(1) // separate_colour_plane_flag
 	}
 
 	picWidth, ok := br.readUEWithOk()
@@ -227,11 +226,17 @@ func parseHEVCSPS(nal []byte) h264SPSInfo {
 	}
 
 	// Conformance window cropping.
-	width := picWidth
-	height := picHeight
+	if picWidth <= 0 || picHeight <= 0 {
+		return h264SPSInfo{}
+	}
+	width := uint64(picWidth)
+	height := uint64(picHeight)
 	if confWinFlag {
-		subWidthC := 1
-		subHeightC := 1
+		if confLeft < 0 || confRight < 0 || confTop < 0 || confBottom < 0 {
+			return h264SPSInfo{}
+		}
+		subWidthC := uint64(1)
+		subHeightC := uint64(1)
 		switch chromaFormatIDC {
 		case 1:
 			subWidthC = 2
@@ -239,27 +244,22 @@ func parseHEVCSPS(nal []byte) h264SPSInfo {
 		case 2:
 			subWidthC = 2
 			subHeightC = 1
-		case 3:
-			subWidthC = 1
-			subHeightC = 1
-			if separateColourPlane {
-				subWidthC = 1
-				subHeightC = 1
-			}
 		}
-		cropUnitX := subWidthC
-		cropUnitY := subHeightC
-		if width > (confLeft+confRight)*cropUnitX {
-			width -= (confLeft + confRight) * cropUnitX
+		cropX, okX := checkedCropPixels(uint64(confLeft), uint64(confRight), subWidthC)
+		cropY, okY := checkedCropPixels(uint64(confTop), uint64(confBottom), subHeightC)
+		if !okX || !okY || cropX >= width || cropY >= height {
+			return h264SPSInfo{}
 		}
-		if height > (confTop+confBottom)*cropUnitY {
-			height -= (confTop + confBottom) * cropUnitY
-		}
+		width -= cropX
+		height -= cropY
 	}
 
 	info := h264SPSInfo{
 		ChromaFormat:            hevcChromaFormatName(byte(chromaFormatIDC)),
 		BitDepth:                bitDepth,
+		SARWidth:                vui.sarWidth,
+		SARHeight:               vui.sarHeight,
+		HasSAR:                  vui.hasSAR,
 		ColorRange:              vui.colorRange,
 		HasColorRange:           vui.hasColorRange,
 		ColorPrimaries:          vui.colorPrimaries,
@@ -271,8 +271,8 @@ func parseHEVCSPS(nal []byte) h264SPSInfo {
 		ProfileID:               profileIDC,
 		LevelID:                 levelIDC,
 		HEVCTier:                tierName,
-		Width:                   uint64(width),
-		Height:                  uint64(height),
+		Width:                   width,
+		Height:                  height,
 		CodedWidth:              uint64(picWidth),
 		CodedHeight:             uint64(picHeight),
 		FrameRate:               vui.frameRate,
@@ -458,6 +458,9 @@ func skipHEVCShortTermRefPicSet(br *bitReader, idx int, sets []hevcShortTermRPS)
 }
 
 type hevcVUIInfo struct {
+	sarWidth            uint32
+	sarHeight           uint32
+	hasSAR              bool
 	colorRange          string
 	hasColorRange       bool
 	colorPrimaries      string
@@ -477,8 +480,19 @@ func parseHEVCVUI(br *bitReader) hevcVUIInfo {
 	if br.readBitsValue(1) == 1 { // aspect_ratio_info_present_flag
 		aspectRatioIDC := br.readBitsValue(8)
 		if aspectRatioIDC == 255 {
-			_ = br.readBitsValue(16)
-			_ = br.readBitsValue(16)
+			w := br.readBitsValue(16)
+			h := br.readBitsValue(16)
+			if w != ^uint64(0) && h != ^uint64(0) && w > 0 && h > 0 {
+				info.sarWidth = uint32(w)
+				info.sarHeight = uint32(h)
+				info.hasSAR = true
+			}
+		} else if aspectRatioIDC != ^uint64(0) {
+			if w, h, ok := h264SARFromIDC(aspectRatioIDC); ok {
+				info.sarWidth = w
+				info.sarHeight = h
+				info.hasSAR = true
+			}
 		}
 	}
 	if br.readBitsValue(1) == 1 { // overscan_info_present_flag

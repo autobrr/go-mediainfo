@@ -58,10 +58,18 @@ type legacyTagIdentity struct {
 	Label string
 }
 
+// legacyCanonicalScalar retains a parser-owned canonical scalar behind a
+// structured override when legacy cloning drops canonicalSeed.
+type legacyCanonicalScalar struct {
+	Value    string
+	Override string
+}
+
 // canonicalStreamPolicy retains legacy rendering exceptions for canonical snapshots.
 type canonicalStreamPolicy struct {
 	// LegacyTagIdentities retains tag ordering and normalized keys when legacy ingestion discards seeds.
 	LegacyTagIdentities         map[legacyTagRow]legacyTagIdentity
+	CanonicalScalarOverrides    map[string]legacyCanonicalScalar
 	EncoderLibraryDisplaySuffix string
 	SkipStreamOrder             bool
 	SkipComputed                bool
@@ -265,10 +273,16 @@ func (s *fieldStore) appendEntry(stream *storedStream, entry fieldEntry) {
 func storedScalarValues(stream *storedStream) map[string]string {
 	values := make(map[string]string, len(stream.Fields))
 	for _, entry := range stream.Fields {
+		key := firstNonEmpty(entry.StructuredKey, string(entry.Name))
+		// A public JSONRaw override takes precedence over the old display row.
+		if stream.Kind == StreamVideo && entry.Options.ShowStructured && entry.Node != nil &&
+			slices.Contains([]string{"Width", "Height", "PixelAspectRatio", "DisplayAspectRatio", "BitRate", "BitRate_Nominal", "FrameRate", "FrameRate_Num", "FrameRate_Den"}, key) &&
+			(entry.Node.Kind == structuredString || entry.Node.Kind == structuredNumber) {
+			values[key] = entry.Node.Text
+		}
 		if !entry.Options.ShowStructured || entry.Node != nil || entry.Projected {
 			continue
 		}
-		key := firstNonEmpty(entry.StructuredKey, string(entry.Name))
 		if _, exists := values[key]; !exists {
 			values[key] = entry.Value.Text
 		}

@@ -1730,7 +1730,7 @@ func TestMatroskaVP9CanonicalSeedProjectsBaselineCodecFacts(t *testing.T) {
 	for key, want := range map[fieldName]string{
 		"Format": "VP9", "ID": "1", "UniqueID": "231",
 		"CodecID": "V_VP9", "Duration": "2500", "BitRate": "1000000",
-		"Width": "1920", "Height": "1080", "Sampled_Width": "1920", "Sampled_Height": "1080",
+		"Width": "1920", "Height": "1080",
 		"PixelAspectRatio": "1.000", "DisplayAspectRatio": "1.778", "FrameRate_Mode": "Constant",
 		"FrameRate": "24.000", "FrameRate_Num": "24", "FrameRate_Den": "1", "FrameCount": "60",
 		"Delay": "0.000", "Delay_Source": "Container", "StreamSize": "312500",
@@ -2088,7 +2088,7 @@ func TestMatroskaAVCCanonicalAspectSourcesUseRationalRounding(t *testing.T) {
 	stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
 		format: "AVC", codecID: "V_MPEG4/ISO/AVC",
 		video: matroskaVideoInfo{
-			pixelWidth: 632, pixelHeight: 482, codedWidth: 640, codedHeight: 496,
+			pixelWidth: 632, pixelHeight: 482,
 			displayWidth: 674, displayHeight: 482, hasDisplayWidth: true, hasDisplayHeight: true,
 		},
 		sps: h264SPSInfo{
@@ -2109,14 +2109,16 @@ func TestMatroskaAVCCanonicalAspectSourcesUseRationalRounding(t *testing.T) {
 	}
 }
 
-func TestMatroskaAVCCanonicalSquarePixelDisplayRatioUsesRationalRounding(t *testing.T) {
+// Official v23.04 reports 2.397 for a decoded 1918x800 AVC control without a
+// declared display size: the codec ratio is the float64 quotient.
+func TestMatroskaAVCCanonicalSquarePixelDisplayRatioUsesCodecRounding(t *testing.T) {
 	stream := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
 		format: "AVC", codecID: "V_MPEG4/ISO/AVC",
-		video: matroskaVideoInfo{pixelWidth: 1918, pixelHeight: 800, codedWidth: 1920},
+		video: matroskaVideoInfo{pixelWidth: 1918, pixelHeight: 800},
 		sps:   h264SPSInfo{Width: 1918, Height: 800, CodedWidth: 1920},
 	})}
-	if got, found := canonicalSeedValue(stream, "DisplayAspectRatio"); !found || got != "2.398" {
-		t.Fatalf("DisplayAspectRatio = %q, %v; want 2.398", got, found)
+	if got, found := canonicalSeedValue(stream, "DisplayAspectRatio"); !found || got != "2.397" {
+		t.Fatalf("DisplayAspectRatio = %q, %v; want 2.397", got, found)
 	}
 }
 

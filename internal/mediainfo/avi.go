@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -51,7 +52,9 @@ type aviStream struct {
 	sampleSize      uint32
 	width           uint32
 	height          uint32
-	bitCount        uint16
+	sampledWidth    uint64
+	sampledHeight   uint64
+	dibFrameSize    uint64
 	audioTag        uint16
 	audioChans      uint16
 	audioRate       uint32
@@ -83,6 +86,7 @@ type aviStream struct {
 	hasVideoInfo    bool
 	vopScan         vopScanner
 	vopScanned      int
+	videoData       []byte
 	audioData       []byte
 }
 
@@ -165,7 +169,6 @@ func ParseAVIWithOptions(file io.ReadSeeker, size int64, opts AnalyzeOptions) (C
 	streams := []*aviStream{}
 	var writingApp string
 	var writingLib string
-	var videoData []byte
 	setFormatSettings := false
 	type byteRange struct {
 		start int64
@@ -286,8 +289,9 @@ func ParseAVIWithOptions(file io.ReadSeeker, size int64, opts AnalyzeOptions) (C
 		} else if index > 0 {
 			break
 		}
-		parseAVIMovi(file, moviRange.start, moviRange.end, streams, &videoData, maxScanBytes, collectMoviStats, &moviStats)
+		parseAVIMovi(file, moviRange.start, moviRange.end, streams, maxScanBytes, collectMoviStats, &moviStats)
 	}
+	streams = slices.DeleteFunc(streams, func(st *aviStream) bool { return st == nil })
 	if collectMoviStats {
 		finalizeAVIIndexStats(&moviStats)
 		finalizeAVIPayloadStats(streams)
@@ -329,38 +333,59 @@ func ParseAVIWithOptions(file io.ReadSeeker, size int64, opts AnalyzeOptions) (C
 		}
 	}
 
-	if len(videoData) > 0 {
-		info := parseMPEG4Visual(videoData)
-		for _, st := range streams {
-			if st.kind != StreamVideo {
-				continue
-			}
-			if st.handler == "FMP4" || st.compression == "FMP4" || st.compression == "MP4V" || st.compression == "DIVX" || st.compression == "XVID" || st.compression == "DX50" || st.handler == "DX50" {
-				if info.Profile != "" {
-					st.profile = info.Profile
-				}
-				if info.WritingLibrary != "" {
-					st.writingLib = info.WritingLibrary
-				}
-				st.qpel = info.QPel
-				st.bvop = info.BVOP
-				st.gmc = info.GMC
-				st.matrix = info.Matrix
-				st.matrixData = info.MatrixData
-				st.bitRateNominal = info.BitRateNominal
-				st.bufferSize = info.BufferSize
-				st.colorSpace = info.ColorSpace
-				st.chroma = info.ChromaSubsampling
-				st.bitDepth = info.BitDepth
-				st.scanType = info.ScanType
-				st.scanOrder = info.ScanOrder
-				st.packedBitstream = info.PackedBitstream
-				if info.BVOPCount > 0 {
-					st.bvopCount = info.BVOPCount
-				}
-				st.hasVideoInfo = true
-			}
+	for _, st := range streams {
+		if len(st.videoData) == 0 {
+			continue
 		}
+		if !isAVIMPEG4Visual(st) {
+			switch mapAVICompression(st) {
+			case "AVC":
+				scanAnnexBNALs(st.videoData, func(nal []byte) bool {
+					if len(nal) > 0 && nal[0]&0x80 == 0 && nal[0]&0x1F == 7 {
+						if sps := parseH264SPS(nal); sps.Width > 0 && sps.Height > 0 {
+							st.sampledWidth = sps.Width
+							st.sampledHeight = sps.Height
+							return false
+						}
+					}
+					return true
+				})
+			case "Motion JPEG":
+				if info, ok := parseJPEGInfo(st.videoData); ok && info.Width > 0 && info.Height > 0 {
+					st.sampledWidth = uint64(info.Width)
+					st.sampledHeight = uint64(info.Height)
+				}
+			}
+			continue
+		}
+		info := parseMPEG4Visual(st.videoData)
+		if info.Profile != "" {
+			st.profile = info.Profile
+		}
+		if info.WritingLibrary != "" {
+			st.writingLib = info.WritingLibrary
+		}
+		st.qpel = info.QPel
+		st.bvop = info.BVOP
+		st.gmc = info.GMC
+		st.matrix = info.Matrix
+		st.matrixData = info.MatrixData
+		st.bitRateNominal = info.BitRateNominal
+		st.bufferSize = info.BufferSize
+		st.colorSpace = info.ColorSpace
+		st.chroma = info.ChromaSubsampling
+		st.bitDepth = info.BitDepth
+		st.scanType = info.ScanType
+		st.scanOrder = info.ScanOrder
+		st.packedBitstream = info.PackedBitstream
+		if info.Width > 0 && info.Height > 0 {
+			st.sampledWidth = info.Width
+			st.sampledHeight = info.Height
+		}
+		if info.BVOPCount > 0 {
+			st.bvopCount = info.BVOPCount
+		}
+		st.hasVideoInfo = true
 	}
 	for _, st := range streams {
 		if st.kind == StreamVideo && st.vopScan.bvop != nil {
@@ -511,10 +536,16 @@ func canonicalAVIVideoStream(st *aviStream, main aviMainHeader, size int64) Stre
 	if st.height > 0 {
 		builder.Fill("Height", strconv.FormatUint(uint64(st.height), 10), "Height", formatPixels(uint64(st.height)))
 	}
+	if st.sampledWidth > 0 {
+		builder.Structured("Sampled_Width", strconv.FormatUint(st.sampledWidth, 10))
+	}
+	if st.sampledHeight > 0 {
+		builder.Structured("Sampled_Height", strconv.FormatUint(st.sampledHeight, 10))
+	}
 	if st.width > 0 && st.height > 0 {
 		ratio := float64(st.width) / float64(st.height)
-		builder.Fill("PixelAspectRatio", "1.000", "Pixel aspect ratio", "1.000")
-		builder.Fill("DisplayAspectRatio", formatJSONFloat(ratio), "Display aspect ratio", formatAVIAspectRatio(ratio))
+		builder.Structured("PixelAspectRatio", "1.000")
+		builder.Fill("DisplayAspectRatio", formatJSONFloat(ratio), "Display aspect ratio", formatDisplayAspectRatio(ratio))
 	}
 	if numerator, denominator, frameRate := aviReportedFrameRateRatio(st, duration); frameRate > 0 {
 		frameRateDisplay := formatFrameRateRatio(numerator, denominator)
@@ -869,10 +900,8 @@ func parseAVIHDRL(data []byte, main *aviMainHeader, streams *[]*aviStream) {
 			listType := string(payload[0:4])
 			switch listType {
 			case "strl":
-				stream := parseAVIStrl(payload[4:], len(*streams))
-				if stream != nil {
-					*streams = append(*streams, stream)
-				}
+				// Both idx1 and movi use strl ordinals, including unsupported streams.
+				*streams = append(*streams, parseAVIStrl(payload[4:], len(*streams)))
 			case "odml":
 				parseRIFFChunks(payload[4:], func(id string, data []byte) {
 					if id == "dmlh" && len(data) >= 4 {
@@ -958,9 +987,13 @@ func parseAVIStrf(payload []byte, stream *aviStream) {
 		}
 		stream.width = binary.LittleEndian.Uint32(payload[4:8])
 		stream.height = binary.LittleEndian.Uint32(payload[8:12])
-		stream.bitCount = binary.LittleEndian.Uint16(payload[14:16])
 		compression := binary.LittleEndian.Uint32(payload[16:20])
 		stream.compression = strings.ToUpper(fourCC(compression))
+		stream.dibFrameSize = 0
+		headerSize := binary.LittleEndian.Uint32(payload[:4])
+		if compression == 0 && headerSize >= 40 && uint64(headerSize) <= uint64(len(payload)) && binary.LittleEndian.Uint16(payload[12:14]) == 1 {
+			stream.dibFrameSize = aviDIBFrameSize(stream.width, stream.height, binary.LittleEndian.Uint16(payload[14:16]))
+		}
 		return
 	}
 	if stream.kind == StreamAudio {
@@ -1011,9 +1044,19 @@ type aviIndexStats struct {
 // accumulates payload sizes and packet counts when no complete legacy index is available.
 // parseAVIMovi scans AVI media chunks, updating per-stream frame/index stats
 // and optionally collecting bounded video payload bytes for codec probing.
-func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, videoData *[]byte, maxScanBytes int64, collectBytes bool, stats *aviIndexStats) {
+func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, maxScanBytes int64, collectBytes bool, stats *aviIndexStats) {
 	const aviScanChunk = 256 << 10
 	scanBuf := make([]byte, aviScanChunk)
+	mpeg4VideoCount := 0
+	for _, st := range streams {
+		if isAVIMPEG4Visual(st) {
+			mpeg4VideoCount++
+		}
+	}
+	perTrackVisualScan := 0
+	if mpeg4VideoCount > 0 {
+		perTrackVisualScan = aviMaxVisualScan / mpeg4VideoCount
+	}
 	var walk func(int64, int64, int)
 	walk = func(listStart, listEnd int64, depth int) {
 		if depth > maxAVINestingDepth {
@@ -1047,7 +1090,7 @@ func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, vi
 				}
 			} else if index, ok := parseAVIStreamIndex(chunkID); ok && index >= 0 && index < len(streams) {
 				stream := streams[index]
-				if !aviChunkMatchesStream(chunkID, stream.kind) {
+				if stream == nil || !aviChunkMatchesStream(chunkID, stream.kind) {
 					offset = dataEnd + chunkSize%2
 					continue
 				}
@@ -1064,11 +1107,20 @@ func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, vi
 				}
 				if stream.kind == StreamVideo && chunkSize > 0 {
 					needVOP := stream.vopScanned < aviMaxVOPScan
-					needVisual := videoData != nil && len(*videoData) < aviMaxVisualScan
+					visualLimit := aviVideoProbeLimit(stream, perTrackVisualScan)
+					if visualLimit == 0 && stream.dibFrameSize > 0 {
+						// One frame of another size disproves the declared raster for the whole stream.
+						if uint64(chunkSize) == stream.dibFrameSize {
+							stream.sampledWidth, stream.sampledHeight = uint64(stream.width), uint64(stream.height)
+						} else {
+							stream.dibFrameSize, stream.sampledWidth, stream.sampledHeight = 0, 0, 0
+						}
+					}
+					needVisual := visualLimit > 0 && len(stream.videoData) < visualLimit
 					if needVOP || needVisual {
 						remainingVisual := 0
 						if needVisual {
-							remainingVisual = aviMaxVisualScan - len(*videoData)
+							remainingVisual = visualLimit - len(stream.videoData)
 						}
 						remainingChunk := chunkSize
 						readPos := dataStart
@@ -1094,7 +1146,7 @@ func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, vi
 							}
 							if remainingVisual > 0 {
 								take := min(len(buf), remainingVisual)
-								*videoData = append(*videoData, buf[:take]...)
+								stream.videoData = append(stream.videoData, buf[:take]...)
 								remainingVisual -= take
 							}
 							remainingChunk -= readLen
@@ -1146,7 +1198,7 @@ func parseAVIIndex(data []byte, streams []*aviStream) (bool, aviIndexStats) {
 	for pos+16 <= len(data) {
 		id := string(data[pos : pos+4])
 		if index, ok := parseAVIStreamIndex(id); ok {
-			if index >= 0 && index < len(streams) {
+			if index >= 0 && index < len(streams) && streams[index] != nil {
 				offset := binary.LittleEndian.Uint32(data[pos+8 : pos+12])
 				size := binary.LittleEndian.Uint32(data[pos+12 : pos+16])
 				if streams[index].kind == StreamAudio && streams[index].packetCount == 0 && !stats.seenFirstVideo {
@@ -1226,6 +1278,9 @@ func finalizeAVIIndexStats(stats *aviIndexStats) {
 // movi traversal replaces a partial legacy index.
 func resetAVIPayloadStats(streams []*aviStream) {
 	for _, stream := range streams {
+		if stream == nil {
+			continue
+		}
 		stream.bytes = 0
 		stream.paddingBytes = 0
 		stream.packetCount = 0
@@ -1237,7 +1292,7 @@ func resetAVIPayloadStats(streams []*aviStream) {
 // count while preserving audio stream-header length semantics.
 func finalizeAVIPayloadStats(streams []*aviStream) {
 	for _, stream := range streams {
-		if stream.kind == StreamVideo && stream.packetCount > 0 {
+		if stream != nil && stream.kind == StreamVideo && stream.packetCount > 0 {
 			stream.length = stream.packetCount
 		}
 	}
@@ -1400,33 +1455,64 @@ func firstAVIReportedFrameRate(streams []*aviStream, main aviMainHeader) float64
 	return 0
 }
 
+func isAVIMPEG4VisualFourCC(code string) bool {
+	switch code {
+	case "FMP4", "MP4V", "DIVX", "XVID", "DX50":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAVIMPEG4Visual(stream *aviStream) bool {
+	return stream != nil && stream.kind == StreamVideo &&
+		(isAVIMPEG4VisualFourCC(stream.handler) || isAVIMPEG4VisualFourCC(stream.compression))
+}
+
+// aviDIBFrameSize returns the byte size of a bottom-up BI_RGB frame, whose rows
+// are padded to four bytes, or zero when the header does not describe one.
+func aviDIBFrameSize(width, height uint32, bits uint16) uint64 {
+	if width > math.MaxInt32 || height > math.MaxInt32 {
+		return 0
+	}
+	switch bits {
+	case 1, 4, 8, 16, 24, 32:
+		return (uint64(width)*uint64(bits) + 31) / 32 * 4 * uint64(height)
+	default:
+		return 0
+	}
+}
+
+func aviVideoProbeLimit(stream *aviStream, mpeg4Limit int) int {
+	if stream == nil || stream.kind != StreamVideo {
+		return 0
+	}
+	if isAVIMPEG4Visual(stream) {
+		return mpeg4Limit
+	}
+	switch mapAVICompression(stream) {
+	case "AVC", "Motion JPEG":
+		return 64 << 10
+	default:
+		return 0
+	}
+}
+
 func mapAVICompression(stream *aviStream) string {
 	code := stream.handler
 	if code == "" {
 		code = stream.compression
 	}
-	switch code {
-	case "FMP4", "MP4V", "DIVX", "XVID", "DX50":
+	if isAVIMPEG4VisualFourCC(code) {
 		return "MPEG-4 Visual"
+	}
+	switch code {
 	case "H264", "AVC1":
 		return "AVC"
 	case "MJPG":
 		return "Motion JPEG"
 	default:
 		return code
-	}
-}
-
-// formatAVIAspectRatio reports square-pixel AVI display geometry while using
-// conventional ratio names only for exact 4:3 and 16:9 pictures.
-func formatAVIAspectRatio(ratio float64) string {
-	switch {
-	case math.Abs(ratio-4.0/3.0) < 0.0005:
-		return "4:3"
-	case math.Abs(ratio-16.0/9.0) < 0.0005:
-		return "16:9"
-	default:
-		return fmt.Sprintf("%.3f", ratio)
 	}
 }
 

@@ -2160,6 +2160,7 @@ func deriveDVDPSVideoBitRateAndSize(streams []Stream, fileSize int64, duration f
 	}
 	if mode != "CBR" && mode != "Constant" || correctedConstantClock {
 		replaceCanonicalSeedFill(&streams[videoIndex], "BitRate", strconv.FormatInt(int64(math.Round(bitRate)), 10), "Bit rate", formatBitrate(bitRate))
+		refreshExistingCanonicalPixelDensity(&streams[videoIndex])
 	}
 	replaceCanonicalSeedFill(&streams[videoIndex], "StreamSize", strconv.FormatInt(streamSize, 10), "Stream size", formatStreamSize(streamSize, fileSize))
 }

@@ -220,11 +220,11 @@ func TestRawTextCanonicalValueFormatting(t *testing.T) {
 	if got := formatRawTextPCMBitRate("1411200"); got != "1411.2 Kbps" {
 		t.Fatalf("formatRawTextPCMBitRate = %q", got)
 	}
-	if got := formatRawTextAVIAspectRatio("1.818"); got != "16:9" {
-		t.Fatalf("formatRawTextAVIAspectRatio(1.818) = %q", got)
+	if got := formatDisplayAspectRatioString("1.818"); got != "16:9" {
+		t.Fatalf("formatDisplayAspectRatioString(1.818) = %q", got)
 	}
-	if got := formatRawTextAVIAspectRatio("1.250"); got != "5:4" {
-		t.Fatalf("formatRawTextAVIAspectRatio(1.250) = %q", got)
+	if got := formatDisplayAspectRatioString("1.250"); got != "5:4" {
+		t.Fatalf("formatDisplayAspectRatioString(1.250) = %q", got)
 	}
 	if got := rawTextValue(reportTables23, StreamVideo, "FrameRate_Original/String", "23.976 fps", map[string]string{"Format": "MPEG-4 Visual", "CodecID": "XVID", "FrameRate_Original": "23.976"}, 0); got != "23.976 (23976/1000) fps" {
 		t.Fatalf("original frame rate = %q", got)
@@ -542,9 +542,9 @@ func TestRawTextFormattingIgnoresCorpusUniqueIDs(t *testing.T) {
 	if rawTextAV1UsesFilmGrain(map[string]string{"UniqueID": "18229823285062969326"}) {
 		t.Fatal("identity must not synthesize AV1 film-grain signaling")
 	}
-	if got := rawTextValue(reportTables23, StreamVideo, "DisplayAspectRatio/String", "1.333", map[string]string{
-		"UniqueID": "1337866033", "DisplayAspectRatio": "1.333",
-	}, 0); got != "1.333" {
+	if got := rawTextValue(reportTables23, StreamVideo, "DisplayAspectRatio/String", "1.200", map[string]string{
+		"UniqueID": "1337866033", "DisplayAspectRatio": "1.200",
+	}, 0); got != "1.200" {
 		t.Fatalf("display aspect ratio = %q, want parsed value", got)
 	}
 	display := "Dolby Vision, Version 1.0, Profile 8.1, HDR10 compatible"

@@ -21,6 +21,7 @@ Bit rate                                 : 2 217 kb/s
 Maximum bit rate                         : 8 000 kb/s
 Width                                    : 720 pixels
 Height                                   : 480 pixels
+Pixel aspect ratio                       : 1.000
 Display aspect ratio                     : 3:2
 Frame rate                               : 29.970 (30000/1001) FPS
 Standard                                 : NTSC

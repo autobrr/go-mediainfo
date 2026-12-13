@@ -89,10 +89,18 @@ func canonicalMPEGTSFacts(stream *tsStream, fields []Field, values *mpegTSStruct
 	fillCanonicalMPEGTSIdentityFacts(facts, stream, isBDAV)
 
 	if facts.Canonical("Width") == "" && stream.width > 0 {
-		facts.SetCanonical("Width", strconv.FormatUint(stream.width, 10))
+		raw := strconv.FormatUint(stream.width, 10)
+		facts.SetCanonical("Width", raw)
+		if facts.Canonical("Sampled_Width") == "" {
+			facts.SetCanonical("Sampled_Width", raw)
+		}
 	}
 	if facts.Canonical("Height") == "" && stream.height > 0 {
-		facts.SetCanonical("Height", strconv.FormatUint(stream.height, 10))
+		raw := strconv.FormatUint(stream.height, 10)
+		facts.SetCanonical("Height", raw)
+		if facts.Canonical("Sampled_Height") == "" {
+			facts.SetCanonical("Sampled_Height", raw)
+		}
 	}
 	if facts.Canonical("DisplayAspectRatio") == "" && stream.width > 0 && stream.height > 0 {
 		displayAspect := float64(stream.width) / float64(stream.height)

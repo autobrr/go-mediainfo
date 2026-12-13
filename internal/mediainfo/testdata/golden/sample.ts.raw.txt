@@ -21,6 +21,7 @@ CodecID                          : 27
 Duration/String                  : 3s 971ms
 Width/String                     : 640 pixel
 Height/String                    : 360 pixel
+PixelAspectRatio                 : 1.000
 DisplayAspectRatio/String        : 16:9
 FrameRate/String                 : 29.970 (30000/1001) fps
 ColorSpace                       : YUV

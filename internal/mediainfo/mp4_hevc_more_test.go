@@ -10,7 +10,11 @@ type hevcSPSOpts struct {
 	confWin                                  bool
 	confLeft, confRight, confTop, confBottom uint64
 	vui                                      bool
+	sarIDC                                   uint64
+	sarWidth, sarHeight                      uint64
 	videoSignalType                          bool
+	hasVideoFormat                           bool
+	videoFormat                              uint64
 	fullRange                                bool
 	colourDesc                               bool
 	primaries, transfer, matrix              uint64
@@ -85,11 +89,24 @@ func buildHEVCSPS(o hevcSPSOpts) []byte {
 	w.put(0, 1) // strong_intra_smoothing_enabled_flag
 	if o.vui {
 		w.put(1, 1) // vui_parameters_present_flag
-		w.put(0, 1) // aspect_ratio_info_present_flag
+		if o.sarIDC > 0 {
+			w.put(1, 1) // aspect_ratio_info_present_flag
+			w.put(o.sarIDC, 8)
+			if o.sarIDC == 255 {
+				w.put(o.sarWidth, 16)
+				w.put(o.sarHeight, 16)
+			}
+		} else {
+			w.put(0, 1) // aspect_ratio_info_present_flag
+		}
 		w.put(0, 1) // overscan_info_present_flag
 		if o.videoSignalType {
 			w.put(1, 1) // video_signal_type_present_flag
-			w.put(5, 3) // video_format
+			videoFormat := uint64(5)
+			if o.hasVideoFormat {
+				videoFormat = o.videoFormat
+			}
+			w.put(videoFormat, 3) // video_format
 			if o.fullRange {
 				w.put(1, 1)
 			} else {
@@ -228,18 +245,20 @@ func TestParseMP4HEVCStoredHeight1088(t *testing.T) {
 	}
 }
 
-// TestParseMP4HEVCStoredWidthPositive covers the Stored_Width emission branch (the AVC
-// path never emits Stored_Width, so this path is HEVC-only).
+// TestParseMP4HEVCStoredWidthPositive covers codec conformance-window width cropping (#87):
+// coded width 320 with right crop 1 (2 luma pixels in 4:2:0) yields visible 318 and Stored_Width 320.
 func TestParseMP4HEVCStoredWidthPositive(t *testing.T) {
-	sps := buildHEVCSPS(hevcSPSOpts{picWidth: 320, picHeight: 240, chromaLoc: -1})
-	if got := parseHEVCSPS(sps); got.CodedWidth != 320 {
-		t.Fatalf("coded width = %d, want 320", got.CodedWidth)
+	sps := buildHEVCSPS(hevcSPSOpts{picWidth: 320, picHeight: 240, confWin: true, confRight: 1, chromaLoc: -1})
+	if got := parseHEVCSPS(sps); got.CodedWidth != 320 || got.Width != 318 {
+		t.Fatalf("coded/visible width = %d/%d, want 320/318", got.CodedWidth, got.Width)
 	}
 	extras := &mp4StructuredFacts{}
-	// Displayed width 318 differs from coded 320 -> Stored_Width must surface.
-	parseMP4HEVCSampleEntry(buildHEVCSampleEntry(buildHVCCRecord(sps, nil)), 318, 240, extras)
+	parseMP4HEVCSampleEntry(buildHEVCSampleEntry(buildHVCCRecord(sps, nil)), 320, 240, extras)
 	if extras.Get("Stored_Width") != "320" {
 		t.Errorf("Stored_Width = %q, want 320", extras.Get("Stored_Width"))
+	}
+	if extras.Get("Stored_Height") != "" {
+		t.Errorf("unexpected Stored_Height %q for uncropped height", extras.Get("Stored_Height"))
 	}
 }
 

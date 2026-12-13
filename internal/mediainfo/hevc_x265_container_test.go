@@ -368,7 +368,8 @@ func TestMP4HEVCEncoderSettingsFollowInBandIdentity(t *testing.T) {
 			}
 			builder := newCanonicalStreamBuilder(StreamVideo)
 			builder.ImportCanonicalSeed(entry.canonicalSeed)
-			applyMP4HEVCProbe(builder, probeMP4HEVC(bytes.NewReader(sample), track), track)
+			hdr, _ := probeMP4HEVC(bytes.NewReader(sample), track)
+			applyMP4HEVCProbe(builder, hdr, track)
 			stream := builder.Snapshot(canonicalStreamPolicy{})
 			fields := map[string]string{}
 			for _, key := range []fieldName{"Encoded_Library", "Encoded_Library_Name", "Encoded_Library_Version", "Encoded_Library_Settings"} {

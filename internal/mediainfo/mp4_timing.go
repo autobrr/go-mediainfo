@@ -94,6 +94,10 @@ func mergeSampleInfo(a, b SampleInfo) SampleInfo {
 	if len(b.sampleStartsHead) > 0 {
 		info.sampleStartsHead = append([]uint64(nil), b.sampleStartsHead...)
 	}
+	if b.hasVisualGeometry {
+		info.visualGeometry = b.visualGeometry
+		info.hasVisualGeometry = true
+	}
 	return info
 }
 

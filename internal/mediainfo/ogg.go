@@ -414,7 +414,8 @@ func canonicalOggVideoStream(stream *oggLogicalStream, duration float64, frameCo
 	store := &fieldStore{}
 	ref := store.Prepare(StreamVideo)
 	store.streams[ref].SkipStreamOrder = true
-	(&canonicalStreamBuilder{store: store, ref: ref}).Fill("ID", strconv.FormatUint(uint64(stream.serial), 10), "ID", formatID(uint64(stream.serial)))
+	builder := &canonicalStreamBuilder{store: store, ref: ref}
+	builder.Fill("ID", strconv.FormatUint(uint64(stream.serial), 10), "ID", formatID(uint64(stream.serial)))
 	store.Fill(ref, "Format", "Theora", fillReplace)
 	if duration > 0 {
 		store.Fill(ref, "Duration", strconv.FormatInt(int64(math.Round(duration*1000)), 10), fillReplace)
@@ -441,7 +442,8 @@ func canonicalOggVideoStream(stream *oggLogicalStream, duration float64, frameCo
 		fillGeneratedStructured(store, ref, "PixelAspectRatio", formatJSONFloat(pixelAspect))
 		if stream.width > 0 && stream.height > 0 {
 			displayAspect := float64(stream.width) * pixelAspect / float64(stream.height)
-			store.Fill(ref, "DisplayAspectRatio", formatJSONFloat(displayAspect), fillReplace)
+			darRaw := formatJSONFloat(displayAspect)
+			builder.Fill("DisplayAspectRatio", darRaw, "Display aspect ratio", formatDisplayAspectRatioString(darRaw))
 		}
 	}
 	if stream.frameRateNum > 0 && stream.frameRateDen > 0 {
@@ -453,7 +455,6 @@ func canonicalOggVideoStream(stream *oggLogicalStream, duration float64, frameCo
 		if num > 0 && den > 0 {
 			display = formatFrameRateRatio(uint32(num), uint32(den))
 		}
-		builder := &canonicalStreamBuilder{store: store, ref: ref}
 		builder.Fill("FrameRate", formatJSONFloat(frameRate), "Frame rate", display)
 		if num > 0 && den > 0 {
 			builder.Structured("FrameRate_Num", strconv.Itoa(num))
@@ -464,6 +465,10 @@ func canonicalOggVideoStream(stream *oggLogicalStream, duration float64, frameCo
 		fillGeneratedStructured(store, ref, "FrameCount", strconv.FormatUint(frameCount, 10))
 	}
 	store.Fill(ref, "Compression_Mode", "Lossy", fillReplace)
+	builder.Text("Bits/(Pixel*Frame)", pixelDensityFromFields(func(name string) string {
+		value, _ := store.Get(ref, fieldName(name))
+		return value
+	}))
 	if stream.payloadBytes > 0 {
 		store.Fill(ref, "StreamSize", strconv.FormatInt(stream.payloadBytes, 10), fillReplace)
 	}

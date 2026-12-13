@@ -367,6 +367,15 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					streams = append(streams, buildMP4ChapterMenu(file, track))
 					continue
 				}
+				var hevcHDR hevcHDRInfo
+				if track.Kind == StreamVideo && track.Format == "HEVC" {
+					var sps h264SPSInfo
+					hevcHDR, sps = probeMP4HEVC(file, track)
+					if track.visualGeometry.sps.Width == 0 && sps.Width > 0 {
+						track.visualGeometry.sps = sps
+						applyMP4VisualGeometryToTrack(&track)
+					}
+				}
 				if track.ID > 0 {
 					value := strconv.FormatUint(uint64(track.ID), 10)
 					fields = appendFieldUnique(fields, Field{Name: "ID", Value: value})
@@ -409,10 +418,6 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 				var bitrate float64
 				trackFacts := newMP4StructuredFacts(track.canonicalSeed)
 				var extraNode *structuredNode
-				if track.Kind == StreamVideo {
-					trackFacts.Set("Rotation", "0.000")
-					builder.Structured("Rotation", "0.000")
-				}
 				if encoded := formatMP4UTCTime(track.CreationTime); encoded != "" {
 					fields = appendFieldUnique(fields, Field{Name: "Encoded date", Value: encoded})
 					builder.Fill("Encoded_Date", encoded, "Encoded date", encoded)
@@ -664,13 +669,13 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 					builder.Fill("Forced", "No", "Forced", "No")
 				}
-				if track.Width > 0 {
+				if track.Width > 0 && !builder.HasStructured("Width") {
 					builder.Fill("Width", strconv.FormatUint(track.Width, 10), "Width", formatPixels(track.Width))
 				}
-				if track.Height > 0 {
+				if track.Height > 0 && !builder.HasStructured("Height") {
 					builder.Fill("Height", strconv.FormatUint(track.Height, 10), "Height", formatPixels(track.Height))
 				}
-				if displayAspect := findField(fields, "Display aspect ratio"); displayAspect != "" && trackFacts.Canonical("DisplayAspectRatio") == "" {
+				if displayAspect := findField(fields, "Display aspect ratio"); displayAspect != "" && trackFacts.Canonical("DisplayAspectRatio") == "" && !builder.HasStructured("DisplayAspectRatio") {
 					if value, ok := parseRatioFloat(displayAspect); ok {
 						builder.Fill("DisplayAspectRatio", formatJSONFloat(value), "Display aspect ratio", displayAspect)
 					}
@@ -778,7 +783,7 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 				}
 				if track.Kind == StreamVideo && track.Format == "HEVC" {
-					applyMP4HEVCProbe(builder, probeMP4HEVC(file, track), track)
+					applyMP4HEVCProbe(builder, hevcHDR, track)
 				}
 				var trackEncoder encoderLibrary
 				var trackEncodingSettings string
@@ -797,6 +802,12 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 						value := fmt.Sprintf("M=%d, N=%d", probe.gopM, probe.gopN)
 						fields = appendFieldUnique(fields, Field{Name: "Format settings, GOP", Value: value})
 						builder.Fill("Format_Settings_GOP", value, "Format settings, GOP", value)
+					}
+				}
+				if track.Kind == StreamVideo && track.Format == "VP9" {
+					if w, h, ok := probeMP4VP9Dimensions(file, track); ok {
+						builder.Structured("Sampled_Width", strconv.FormatUint(w, 10))
+						builder.Structured("Sampled_Height", strconv.FormatUint(h, 10))
 					}
 				}
 				if track.Kind == StreamAudio && (track.sampleEntryType == "Opus" || track.sampleEntryType == "opus") {
@@ -832,7 +843,8 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					builder.Fill("Encoded_Library_Settings", trackEncodingSettings, "Encoding settings", trackEncodingSettings)
 				}
 				// MPEG-4/QuickTime: when x264 settings provide a nominal bitrate that is close to the
-				// container-derived bitrate, prefer it (matches official MediaInfo output).
+				// container-derived bitrate, prefer it for BitRate (matches official MediaInfo output)
+				// while keeping pixel density on the measured bitrate across projections (issue #54).
 				if !x264BitrateProcessed && track.Kind == StreamVideo && findField(fields, "Format") == "AVC" {
 					x264BitrateProcessed = true
 					enc := firstNonEmpty(trackEncodingSettings, findField(fields, "Encoding settings"))
@@ -844,15 +856,6 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 								trackFacts.Set("BitRate", bitRateValue)
 								builder.ReplaceText("Bit rate", formatBitrate(x264Bps))
 								builder.OverrideStructured("BitRate", bitRateValue)
-								width := track.Width
-								height := track.Height
-								fps := 0.0
-								if track.SampleCount > 0 && displayDuration > 0 {
-									fps = float64(track.SampleCount) / displayDuration
-								}
-								if bits := formatBitsPerPixelFrame(x264Bps, width, height, fps); bits != "" {
-									builder.ReplaceText("Bits/(Pixel*Frame)", bits)
-								}
 							} else {
 								nominal := strconv.FormatInt(int64(math.Round(x264Bps)), 10)
 								trackFacts.Set("BitRate_Nominal", nominal)
@@ -2500,16 +2503,6 @@ func applyMatroskaWriterRules(writingApp string, general *Stream, streams []Stre
 	handBrakeDurationRules := handBrake && !handBrakeHEVC
 	for i := range streams {
 		stream := &streams[i]
-		if stream.Kind == StreamVideo && matroskaStreamDisplay(*stream, "Format") == "HEVC" && strings.Contains(matroskaStreamDisplay(*stream, "Encoding settings"), " / sar=1 / ") {
-			widthText := matroskaStreamScalar(*stream, "Width")
-			heightText := matroskaStreamScalar(*stream, "Height")
-			width, widthErr := strconv.ParseFloat(widthText, 64)
-			height, heightErr := strconv.ParseFloat(heightText, 64)
-			if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
-				overrideCanonicalSeedStructured(stream, "PixelAspectRatio", "1.000")
-				overrideCanonicalSeedStructured(stream, "DisplayAspectRatio", formatJSONFloat(width/height))
-			}
-		}
 		if omitExplicitPS && stream.Kind == StreamAudio && matroskaStreamScalar(*stream, "Format_Settings_PS") == "No (Explicit)" {
 			clearCanonicalSeedField(stream, "Format_Settings_PS", "")
 		}

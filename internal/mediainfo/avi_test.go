@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +56,11 @@ func TestParseAVIIndex(t *testing.T) {
 	}
 	if streams[0].packetCount != 1 || streams[1].packetCount != 1 {
 		t.Fatalf("unexpected packet counts: video=%d audio=%d", streams[0].packetCount, streams[1].packetCount)
+	}
+
+	video := &aviStream{index: 1, kind: StreamVideo}
+	if ok, _ := parseAVIIndex(entry("01dc", 1200), []*aviStream{nil, video}); !ok || video.bytes != 1200 || video.length != 1 {
+		t.Fatalf("video after unsupported stream: ok=%v bytes=%d frames=%d", ok, video.bytes, video.length)
 	}
 }
 
@@ -198,5 +206,212 @@ func TestAVITruncatedChunkExtraUsesDeclaredBoundary(t *testing.T) {
 	want := `{"IsTruncated":"Yes","ConformanceErrors":[{"B_":[{"GeneralCompliance":"File size is less than expected size (actual 447255552 99.9998%, expected 447256424, offset 0x1AA8924C) / Element size is more than maximal permitted size (actual 1308, expected 436, offset 0x1AA8924C)"}]}]}`
 	if got := structuredNodeText(*extra); got != want {
 		t.Fatalf("truncation metadata = %s, want %s", got, want)
+	}
+}
+
+func riffChunk(id string, body []byte) []byte {
+	out := binary.LittleEndian.AppendUint32([]byte(id), uint32(len(body)))
+	out = append(out, body...)
+	if len(body)%2 == 1 {
+		out = append(out, 0)
+	}
+	return out
+}
+
+func riffList(kind string, body []byte) []byte {
+	return riffChunk("LIST", append([]byte(kind), body...))
+}
+
+func TestAVIRawDensityRetainsFullPrecisionFrameRate(t *testing.T) {
+	// Construct a minimal AVI with 853x480 DIB video, 12 frames at 372827025/16777216 (~22.222222) fps,
+	// and 14,745,600 payload bytes in idx1: full-precision density is 24.009, while 3-decimal 22.222 gives 24.010.
+	avih := make([]byte, 56)
+	binary.LittleEndian.PutUint32(avih[0:4], 45000) // us per frame
+	binary.LittleEndian.PutUint32(avih[16:20], 12)
+	binary.LittleEndian.PutUint32(avih[24:28], 1)
+	binary.LittleEndian.PutUint32(avih[32:36], 853)
+	binary.LittleEndian.PutUint32(avih[36:40], 480)
+
+	strh := make([]byte, 56)
+	copy(strh[0:4], "vids")
+	copy(strh[4:8], "DIB ")
+	binary.LittleEndian.PutUint32(strh[20:24], 16777216)  // scale
+	binary.LittleEndian.PutUint32(strh[24:28], 372827025) // rate
+	binary.LittleEndian.PutUint32(strh[32:36], 12)        // length
+
+	strf := make([]byte, 40)
+	binary.LittleEndian.PutUint32(strf[0:4], 40)
+	binary.LittleEndian.PutUint32(strf[4:8], 853)
+	binary.LittleEndian.PutUint32(strf[8:12], 480)
+	binary.LittleEndian.PutUint16(strf[12:14], 1)
+	binary.LittleEndian.PutUint16(strf[14:16], 24)
+
+	var idx1 bytes.Buffer
+	for range 12 {
+		entry := make([]byte, 16)
+		copy(entry[0:4], "00db")
+		binary.LittleEndian.PutUint32(entry[12:16], 1228800) // 12 * 1,228,800 = 14,745,600
+		idx1.Write(entry)
+	}
+
+	hdrl := riffList("hdrl", append(riffChunk("avih", avih), riffList("strl", append(riffChunk("strh", strh), riffChunk("strf", strf)...))...))
+	movi := riffList("movi", riffChunk("00db", make([]byte, 16)))
+	riffBody := append([]byte("AVI "), hdrl...)
+	riffBody = append(riffBody, movi...)
+	riffBody = append(riffBody, riffChunk("idx1", idx1.Bytes())...)
+	data := riffChunk("RIFF", riffBody)
+
+	path := filepath.Join(t.TempDir(), "rational-fps.avi")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(label string, r Report) {
+		t.Helper()
+		friendly := normalizeText(RenderText([]Report{r}))
+		raw := normalizeText(RenderTextWithOptions([]Report{r}, TextRenderOptions{Language: "raw"}))
+		csv := RenderCSV([]Report{r})
+		html := RenderHTML([]Report{r})
+		if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": 24.009\n"; !strings.Contains(friendly, want) {
+			t.Errorf("%s friendly text missing %q:\n%s", label, want, friendly)
+		}
+		if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 24.009\n"; !strings.Contains(raw, want) {
+			t.Errorf("%s raw text missing %q:\n%s", label, want, raw)
+		}
+		if !strings.Contains(csv, "Bits/(Pixel*Frame),24.009\n") {
+			t.Errorf("%s CSV missing 24.009:\n%s", label, csv)
+		}
+		if !strings.Contains(html, "<td>Bits/(Pixel*Frame)</td><td>24.009</td>") {
+			t.Errorf("%s HTML missing 24.009:\n%s", label, html)
+		}
+	}
+	check("canonical", report)
+
+	edited := report
+	edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+	edited.Streams[0].Fields = append(edited.Streams[0].Fields, Field{Name: "Title", Value: "Edited"})
+	check("legacy-rebuild", edited)
+}
+
+func TestAVISampledDimensionsFromStreamHeaders(t *testing.T) {
+	type aviTrackSpec struct {
+		headerSize  uint32
+		zeroPlanes  bool
+		handler     string
+		compression string
+		strfW       uint32
+		strfH       uint32
+		bits        uint16
+		chunkID     string
+		payload     []byte
+		second      []byte
+	}
+	buildAVI := func(t *testing.T, tracks []aviTrackSpec) Report {
+		t.Helper()
+		avih := make([]byte, 56)
+		binary.LittleEndian.PutUint32(avih[0:4], 40000)
+		binary.LittleEndian.PutUint32(avih[16:20], 1)
+		binary.LittleEndian.PutUint32(avih[24:28], uint32(len(tracks)))
+		binary.LittleEndian.PutUint32(avih[32:36], tracks[0].strfW)
+		binary.LittleEndian.PutUint32(avih[36:40], tracks[0].strfH)
+
+		hdrlBody := riffChunk("avih", avih)
+		var moviBody bytes.Buffer
+		for _, tr := range tracks {
+			strh := make([]byte, 56)
+			copy(strh[0:4], "vids")
+			copy(strh[4:8], tr.handler)
+			binary.LittleEndian.PutUint32(strh[20:24], 1)
+			binary.LittleEndian.PutUint32(strh[24:28], 25)
+			binary.LittleEndian.PutUint32(strh[32:36], 1)
+
+			strf := make([]byte, 40)
+			if tr.headerSize == 0 {
+				tr.headerSize = 40
+			}
+			binary.LittleEndian.PutUint32(strf[0:4], tr.headerSize)
+			binary.LittleEndian.PutUint32(strf[4:8], tr.strfW)
+			binary.LittleEndian.PutUint32(strf[8:12], tr.strfH)
+			if !tr.zeroPlanes {
+				binary.LittleEndian.PutUint16(strf[12:14], 1)
+			}
+			binary.LittleEndian.PutUint16(strf[14:16], tr.bits)
+			copy(strf[16:20], tr.compression)
+
+			hdrlBody = append(hdrlBody, riffList("strl", append(riffChunk("strh", strh), riffChunk("strf", strf)...))...)
+			moviBody.Write(riffChunk(tr.chunkID, tr.payload))
+			if tr.second != nil {
+				moviBody.Write(riffChunk(tr.chunkID, tr.second))
+			}
+		}
+		riffBody := append([]byte("AVI "), riffList("hdrl", hdrlBody)...)
+		riffBody = append(riffBody, riffList("movi", moviBody.Bytes())...)
+		path := filepath.Join(t.TempDir(), "sampled.avi")
+		if err := os.WriteFile(path, riffChunk("RIFF", riffBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+
+	sps640x360 := append([]byte{0x00, 0x00, 0x00, 0x01}, buildH264SPSForGeometryTest(640, 368, true, 0, 0, 0, 4, 0, 0, 0)...)
+	jpeg640x360 := []byte{
+		0xFF, 0xD8,
+		0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x01, 0x68, 0x02, 0x80, 0x01, 0x01, 0x11, 0x00,
+		0xFF, 0xD9,
+	}
+
+	report := buildAVI(t, []aviTrackSpec{
+		{handler: "H264", compression: "H264", strfW: 1280, strfH: 720, chunkID: "00dc", payload: sps640x360},
+		{handler: "MJPG", compression: "MJPG", strfW: 1280, strfH: 720, chunkID: "01dc", payload: jpeg640x360},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 805, strfH: 453, bits: 24, chunkID: "02db", payload: make([]byte, 32)},
+		{handler: "MJPG", compression: "MJPG", strfW: 1280, strfH: 720, chunkID: "03dc", payload: []byte("not-jpeg")},
+		// A 5x3 BI_RGB frame pads each row to four bytes: 16x3 at 24 bits, 8x3 at 8 bits.
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "04db", payload: make([]byte, 48), second: []byte{}},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 8, chunkID: "05dc", payload: make([]byte, 24)},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "06db", payload: make([]byte, 45)},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "07db", payload: make([]byte, 48), second: make([]byte, 24)},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "08db", payload: make([]byte, 24), second: make([]byte, 48)},
+		{handler: "DIB ", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 23, chunkID: "09db", payload: make([]byte, 48)},
+		{handler: "DIB ", compression: "\x01\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "10db", payload: make([]byte, 48)},
+		{handler: "MJPG", compression: "\x00\x00\x00\x00", strfW: 5, strfH: 3, bits: 24, chunkID: "11db", payload: make([]byte, 48)},
+		{handler: "DIB ", strfW: 5, strfH: 3, bits: 24, chunkID: "12db", payload: make([]byte, 48), headerSize: 108},
+		{handler: "DIB ", strfW: 5, strfH: 3, bits: 24, chunkID: "13db", payload: make([]byte, 48), zeroPlanes: true},
+		{handler: "DIB ", strfW: 5, strfH: 3, bits: 24, chunkID: "14db", payload: make([]byte, 48), headerSize: 12},
+	})
+	if len(report.Streams) != 15 {
+		t.Fatalf("got %d streams, want 15", len(report.Streams))
+	}
+	for idx, label := range map[int]string{4: "24-bit DIB", 5: "8-bit DIB"} {
+		v := report.Streams[idx].JSON
+		if v["Sampled_Width"] != "5" || v["Sampled_Height"] != "3" {
+			t.Errorf("%s Sampled = %sx%s, want 5x3", label, v["Sampled_Width"], v["Sampled_Height"])
+		}
+	}
+	for idx, label := range map[int]string{0: "AVI H264", 1: "AVI MJPG"} {
+		v := report.Streams[idx].JSON
+		if v["Width"] != "1280" || v["Sampled_Width"] != "640" || v["Sampled_Height"] != "360" {
+			t.Errorf("%s = W:%s SW:%s SH:%s, want 1280/640/360", label, v["Width"], v["Sampled_Width"], v["Sampled_Height"])
+		}
+	}
+	for idx, label := range map[int]string{
+		2: "truncated DIB", 3: "AVI invalid MJPG", 6: "unpadded DIB", 7: "later DIB mismatch",
+		8: "earlier DIB mismatch", 9: "invalid DIB depth", 10: "RLE DIB", 11: "DIB with codec handler",
+		12: "truncated DIB header", 13: "zero planes", 14: "short DIB header",
+	} {
+		v := report.Streams[idx].JSON
+		if v["Sampled_Width"] != "" || v["Sampled_Height"] != "" {
+			t.Errorf("%s unexpectedly emitted Sampled %sx%s", label, v["Sampled_Width"], v["Sampled_Height"])
+		}
+	}
+	xmlOut := RenderXML([]Report{report})
+	if strings.Count(xmlOut, "<Sampled_Width>640</Sampled_Width>") != 2 || strings.Count(xmlOut, "<Sampled_Height>360</Sampled_Height>") != 2 {
+		t.Errorf("XML Sampled counts wrong:\n%s", xmlOut)
 	}
 }

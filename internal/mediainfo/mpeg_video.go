@@ -62,10 +62,14 @@ func ParseMPEGVideo(file io.ReadSeeker, size int64) (ContainerInfo, []Stream, bo
 			structuredFacts.SetSame("BitRate", bitRateRaw)
 		}
 		if info.Width > 0 {
-			builder.Fill("Width", strconv.FormatUint(info.Width, 10), "Width", formatPixels(info.Width))
+			raw := strconv.FormatUint(info.Width, 10)
+			builder.Fill("Width", raw, "Width", formatPixels(info.Width))
+			builder.Structured("Sampled_Width", raw)
 		}
 		if info.Height > 0 {
-			builder.Fill("Height", strconv.FormatUint(info.Height, 10), "Height", formatPixels(info.Height))
+			raw := strconv.FormatUint(info.Height, 10)
+			builder.Fill("Height", raw, "Height", formatPixels(info.Height))
+			builder.Structured("Sampled_Height", raw)
 		}
 		if info.AspectRatio != "" {
 			if value, ok := parseRatioFloat(info.AspectRatio); ok {

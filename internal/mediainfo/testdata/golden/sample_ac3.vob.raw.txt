@@ -22,6 +22,7 @@ BitRate/String                   : 2217 Kbps
 BitRate_Maximum/String           : 8000 Kbps
 Width/String                     : 720 pixel
 Height/String                    : 480 pixel
+PixelAspectRatio                 : 1.000
 DisplayAspectRatio/String        : 3:2
 FrameRate/String                 : 29.970 (30000/1001) fps
 Standard                         : NTSC

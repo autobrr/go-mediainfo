@@ -1041,6 +1041,119 @@ func TestDeriveDVDPSVideoBitRateAndSizeUsesBoundedPayloadClock(t *testing.T) {
 	}
 }
 
+func TestDeriveDVDPSVideoBitRateRefreshesExistingDensity(t *testing.T) {
+	makeVideo := func(mode, bitRate, width, height, fps, num, den, durationMs, frameCount, density string) Stream {
+		b := newCanonicalStreamBuilder(StreamVideo)
+		b.Fill("Format", "MPEG Video", "Format", "MPEG Video")
+		b.Fill("BitRate_Mode", mode, "Bit rate mode", mode)
+		b.Fill("BitRate", bitRate, "Bit rate", formatBitrate(mustParseFloat(t, bitRate)))
+		b.Fill("Width", width, "Width", formatPixels(uint64(mustParseFloat(t, width))))
+		b.Fill("Height", height, "Height", formatPixels(uint64(mustParseFloat(t, height))))
+		b.Fill("FrameRate", fps, "Frame rate", fps+" FPS")
+		b.Structured("FrameRate_Num", num)
+		b.Structured("FrameRate_Den", den)
+		b.Fill("Duration", durationMs, "Duration", "1 s")
+		b.Structured("FrameCount", frameCount)
+		if density != "" {
+			b.Text("Bits/(Pixel*Frame)", density)
+		}
+		return b.Snapshot(canonicalStreamPolicy{DVDOrder: true})
+	}
+	makeAudio := func(bitRate string) Stream {
+		b := newCanonicalStreamBuilder(StreamAudio)
+		b.Fill("BitRate", bitRate, "Bit rate", formatBitrate(mustParseFloat(t, bitRate)))
+		return b.Snapshot(canonicalStreamPolicy{DVDOrder: true})
+	}
+
+	cases := []struct {
+		name         string
+		video        Stream
+		audioBitRate string
+		payloadSize  int64
+		durationSec  float64
+		wantDensity  string
+	}{
+		{
+			name:         "VBR unchanged NTSC rate refreshes stale density",
+			video:        makeVideo("VBR", "2433262000", "720", "480", "23.976", "24000", "1001", "9547166", "228903", "293.655"),
+			audioBitRate: "1536000",
+			payloadSize:  14_529_868_709,
+			durationSec:  9547.166,
+			wantDensity:  "1.255",
+		},
+		{
+			name:         "VBR unchanged PAL rate refreshes stale density",
+			video:        makeVideo("VBR", "12670000", "720", "576", "25.000", "25", "1", "6716000", "167900", "1.222"),
+			audioBitRate: "384000",
+			payloadSize:  10_328_096_768,
+			durationSec:  6716.0,
+			wantDensity:  "1.126",
+		},
+		{
+			name:         "VBR without preexisting density does not invent one",
+			video:        makeVideo("VBR", "12670000", "720", "576", "25.000", "25", "1", "6716000", "167900", ""),
+			audioBitRate: "384000",
+			payloadSize:  10_328_096_768,
+			durationSec:  6716.0,
+		},
+		{
+			name:         "uncorrected CBR preserves header bitrate and density",
+			video:        makeVideo("CBR", "6000000", "720", "576", "25.000", "25", "1", "6716000", "167900", "0.579"),
+			audioBitRate: "384000",
+			payloadSize:  10_328_096_768,
+			durationSec:  6716.0,
+			wantDensity:  "0.579",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			streams := []Stream{tc.video, makeAudio(tc.audioBitRate)}
+			deriveDVDPSVideoBitRateAndSize(streams, tc.payloadSize, tc.durationSec, false)
+			normalizeVideoFrameRates(nil, streams)
+			report := Report{
+				General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "DVD Video"}}},
+				Streams: streams,
+			}
+			attachCanonicalStore(&report)
+			friendly := normalizeText(RenderText([]Report{report}))
+			raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
+			csv := RenderCSV([]Report{report})
+			html := RenderHTML([]Report{report})
+			jsonOut := RenderJSON([]Report{report})
+			if strings.Contains(jsonOut, "Bits-(Pixel*Frame)") {
+				t.Fatalf("JSON leaked Bits-(Pixel*Frame):\n%s", jsonOut)
+			}
+			if tc.wantDensity == "" {
+				if strings.Contains(friendly, "Bits/(Pixel*Frame)") {
+					t.Fatalf("friendly text invented density:\n%s", friendly)
+				}
+				return
+			}
+			if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": " + tc.wantDensity + "\n"; !strings.Contains(friendly, want) {
+				t.Errorf("friendly text missing %q:\n%s", want, friendly)
+			}
+			if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": " + tc.wantDensity + "\n"; !strings.Contains(raw, want) {
+				t.Errorf("raw text missing %q:\n%s", want, raw)
+			}
+			if want := "Bits/(Pixel*Frame)," + tc.wantDensity + "\n"; !strings.Contains(csv, want) {
+				t.Errorf("CSV missing %q:\n%s", want, csv)
+			}
+			if want := "<td>Bits/(Pixel*Frame)</td><td>" + tc.wantDensity + "</td>"; !strings.Contains(html, want) {
+				t.Errorf("HTML missing %q:\n%s", want, html)
+			}
+		})
+	}
+}
+
+func mustParseFloat(t *testing.T, s string) float64 {
+	t.Helper()
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		t.Fatalf("parse float %q: %v", s, err)
+	}
+	return v
+}
+
 func TestExpandDVDPrimaryAudioDurationUsesCanonicalMilliseconds(t *testing.T) {
 	video := Stream{Kind: StreamVideo}
 	replaceCanonicalSeedFill(&video, "Duration", "120000", "Duration", "2 min 0 s")

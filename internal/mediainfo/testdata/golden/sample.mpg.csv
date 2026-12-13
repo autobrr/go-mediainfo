@@ -21,6 +21,7 @@ Bit rate mode,Variable
 Bit rate,1 421 kb/s
 Width,640 pixels
 Height,360 pixels
+Pixel aspect ratio,1.000
 Display aspect ratio,16:9
 Frame rate,29.970 (30000/1001) FPS
 Color space,YUV

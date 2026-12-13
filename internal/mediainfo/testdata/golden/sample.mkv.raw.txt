@@ -23,6 +23,7 @@ CodecID                          : V_MPEG4/ISO/AVC
 Duration/String                  : 3s 970ms
 Width/String                     : 640 pixel
 Height/String                    : 360 pixel
+PixelAspectRatio                 : 1.000
 DisplayAspectRatio/String        : 16:9
 FrameRate_Mode/String            : CFR
 FrameRate/String                 : 29.970 (30000/1001) fps

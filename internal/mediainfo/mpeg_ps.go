@@ -675,11 +675,15 @@ func finalizeMPEGPS(streams map[uint16]*psStream, streamOrder []uint16, videoPar
 				height := st.videoHeight
 				if width > 0 {
 					fields = append(fields, Field{Name: "Width", Value: formatPixels(width)})
-					builder.Fill("Width", strconv.FormatUint(width, 10), "Width", formatPixels(width))
+					raw := strconv.FormatUint(width, 10)
+					builder.Fill("Width", raw, "Width", formatPixels(width))
+					builder.Structured("Sampled_Width", raw)
 				}
 				if height > 0 {
 					fields = append(fields, Field{Name: "Height", Value: formatPixels(height)})
-					builder.Fill("Height", strconv.FormatUint(height, 10), "Height", formatPixels(height))
+					raw := strconv.FormatUint(height, 10)
+					builder.Fill("Height", raw, "Height", formatPixels(height))
+					builder.Structured("Sampled_Height", raw)
 				}
 				if ar := formatAspectRatio(width, height); ar != "" {
 					fields = append(fields, Field{Name: "Display aspect ratio", Value: ar})
@@ -1004,11 +1008,15 @@ func finalizeMPEGPS(streams map[uint16]*psStream, streamOrder []uint16, videoPar
 				}
 				if info.Width > 0 {
 					fields = append(fields, Field{Name: "Width", Value: formatPixels(info.Width)})
-					builder.Fill("Width", strconv.FormatUint(info.Width, 10), "Width", formatPixels(info.Width))
+					raw := strconv.FormatUint(info.Width, 10)
+					builder.Fill("Width", raw, "Width", formatPixels(info.Width))
+					builder.Structured("Sampled_Width", raw)
 				}
 				if info.Height > 0 {
 					fields = append(fields, Field{Name: "Height", Value: formatPixels(info.Height)})
-					builder.Fill("Height", strconv.FormatUint(info.Height, 10), "Height", formatPixels(info.Height))
+					raw := strconv.FormatUint(info.Height, 10)
+					builder.Fill("Height", raw, "Height", formatPixels(info.Height))
+					builder.Structured("Sampled_Height", raw)
 				}
 				if info.AspectRatio != "" {
 					aspectDisplay := info.AspectRatio
