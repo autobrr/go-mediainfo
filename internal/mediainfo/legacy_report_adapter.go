@@ -2,10 +2,12 @@ package mediainfo
 
 import (
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // legacyReportState captures the public report state used to detect caller mutation.
@@ -174,6 +176,7 @@ func canonicalStoreForReport(report Report) *fieldStore {
 		report.General.canonicalPolicy.DVDOrder = version == reportTables26
 		store := reportToFieldStore(report, false)
 		restoreUnchangedCanonicalScalars(store, report)
+		refreshLegacyStaleRows(store, report)
 		if store.tableVersion == "" {
 			store.tableVersion = version
 		}
@@ -211,6 +214,40 @@ func restoreUnchangedCanonicalScalars(store *fieldStore, report Report) {
 	restoreStream(store.stream(0), report.General)
 	for index := range report.Streams {
 		restoreStream(store.stream(streamRef(index+1)), report.Streams[index])
+	}
+}
+
+// refreshLegacyStaleRows reformats the rows that a scalar edit left stale, from
+// the same merged values that raw text uses. A row without a usable value is kept.
+func refreshLegacyStaleRows(store *fieldStore, report Report) {
+	for index, stream := range report.Streams {
+		if len(stream.legacyStaleRows) == 0 {
+			continue
+		}
+		rebuilt := store.stream(streamRef(index + 1))
+		values := storedScalarValues(rebuilt)
+		for i := range rebuilt.Fields {
+			entry := &rebuilt.Fields[i]
+			if entry.MatroskaTag || !slices.Contains(stream.legacyStaleRows, entry.TextLabel) {
+				continue
+			}
+			display := ""
+			switch entry.TextLabel {
+			case "Bits/(Pixel*Frame)":
+				display = pixelDensityFromFields(func(name string) string { return values[name] })
+			case "Frame rate":
+				rate, _ := strconv.ParseFloat(values["FrameRate"], 64)
+				display = formatFrameRate(rate)
+				if num, den := values["FrameRate_Num"], values["FrameRate_Den"]; display != "" && num != "" && den != "" && den != "1" {
+					display = strings.TrimSuffix(display, " FPS") + " (" + num + "/" + den + ") FPS"
+				}
+			default:
+				if rate, _ := strconv.ParseFloat(values[strings.TrimSuffix(string(entry.Name), "/String")], 64); rate > 0 && rate < math.MaxInt64 {
+					display = formatBitrate(rate)
+				}
+			}
+			entry.Value.Text = firstNonEmpty(display, entry.Value.Text)
+		}
 	}
 }
 
@@ -343,10 +380,11 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 		}
 	}
 	// Edits through either public surface invalidate dependent values.
-	edited := func(row, key string) bool {
-		return findField(stream.Fields, row) != findField(snapshot.Fields, row) ||
-			stream.JSON[key] != snapshot.JSON[key] || stream.JSONRaw[key] != snapshot.JSONRaw[key]
+	rowEdited := func(row string) bool { return findField(stream.Fields, row) != findField(snapshot.Fields, row) }
+	scalarEdited := func(key string) bool {
+		return stream.JSON[key] != snapshot.JSON[key] || stream.JSONRaw[key] != snapshot.JSONRaw[key]
 	}
+	edited := func(row, key string) bool { return rowEdited(row) || scalarEdited(key) }
 	rateEdited := edited("Frame rate", "FrameRate")
 	derivedStale := map[string]bool{
 		"FrameRate_Num": rateEdited, "FrameRate_Den": rateEdited,
@@ -357,6 +395,22 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 	if derivedStale["PixelAspectRatio"] && findField(stream.Fields, parRow) == findField(snapshot.Fields, parRow) {
 		stream.Fields = slices.DeleteFunc(stream.Fields, func(field Field) bool { return field.Name == parRow })
 		stream.legacyRecomputePAR = true
+	}
+	stream.legacyStaleRows = nil
+	if stream.Kind == StreamVideo {
+		densityStale := edited("Width", "Width") || edited("Height", "Height")
+		for row, key := range map[string]string{"Frame rate": "FrameRate", "Bit rate": "BitRate", "Nominal bit rate": "BitRate_Nominal"} {
+			densityStale = densityStale || edited(row, key)
+			// A replacement stream's row already shows its own parser override.
+			saved, overridden := stream.canonicalPolicy.CanonicalScalarOverrides[key]
+			parserRow := overridden && stream.JSON[key] == saved.Override && stream.JSONRaw[key] == snapshot.JSONRaw[key]
+			if scalarEdited(key) && !rowEdited(row) && !parserRow {
+				stream.legacyStaleRows = append(stream.legacyStaleRows, row)
+			}
+		}
+		if densityStale && !rowEdited("Bits/(Pixel*Frame)") {
+			stream.legacyStaleRows = append(stream.legacyStaleRows, "Bits/(Pixel*Frame)")
+		}
 	}
 	// Friendly format and language rows cannot recover their canonical facts
 	// (including language suffix case), so keep a fact unless its row was edited.

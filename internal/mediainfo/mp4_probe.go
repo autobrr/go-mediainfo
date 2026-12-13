@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"iter"
 	"strconv"
 	"strings"
 )
@@ -69,6 +70,37 @@ func readMP4SampleHead(reader io.ReaderAt, track MP4Track, limit int) [][]byte {
 	return result
 }
 
+// mp4ProbeSamples yields up to limit samples from the sample table and then the
+// fragment index, within one byte budget.
+func mp4ProbeSamples(reader io.ReaderAt, track MP4Track, limit int) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		budget := mp4CodecProbeBytes
+		samples := readMP4SampleHead(reader, track, limit)
+		for _, sample := range samples {
+			budget -= len(sample)
+			if !yield(sample) {
+				return
+			}
+		}
+		if reader == nil {
+			return
+		}
+		for _, span := range track.fragmentSamples[:min(len(track.fragmentSamples), limit-len(samples))] {
+			if int64(span.size) > int64(budget) {
+				return
+			}
+			sample := make([]byte, span.size)
+			if _, err := reader.ReadAt(sample, span.offset); err != nil {
+				return
+			}
+			budget -= len(sample)
+			if !yield(sample) {
+				return
+			}
+		}
+	}
+}
+
 // mp4SamplesPerChunk resolves the stsc run active for one one-based chunk.
 func mp4SamplesPerChunk(entries []mp4SampleToChunkEntry, chunk uint32) uint32 {
 	var result uint32
@@ -117,7 +149,7 @@ func probeMP4HEVC(reader io.ReaderAt, track MP4Track) (hevcHDRInfo, h264SPSInfo)
 		return result, sps
 	}
 	info := &result
-	for _, sample := range readMP4SampleHead(reader, track, mp4CodecProbeSamples) {
+	for sample := range mp4ProbeSamples(reader, track, mp4CodecProbeSamples) {
 		if parsed, ok := parseHEVCSampleHDR(sample, track.hevcNALLengthSize, info); ok && sps.Width == 0 {
 			sps = parsed
 		}
@@ -196,27 +228,7 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 // probeMP4VP9Dimensions extracts coded frame dimensions from the first valid
 // VP9 keyframe header in a bounded prefix of samples.
 func probeMP4VP9Dimensions(reader io.ReaderAt, track MP4Track) (uint64, uint64, bool) {
-	const limit = 8
-	samples := readMP4SampleHead(reader, track, limit)
-	probeBudget := mp4CodecProbeBytes
-	for _, sample := range samples {
-		probeBudget -= len(sample)
-		if info, ok := parseVP9FrameHeader(sample); ok && info.width > 0 && info.height > 0 {
-			return uint64(info.width), uint64(info.height), true
-		}
-	}
-	if reader == nil {
-		return 0, 0, false
-	}
-	for _, span := range track.fragmentSamples[:min(len(track.fragmentSamples), limit-len(samples))] {
-		if int64(span.size) > int64(probeBudget) {
-			break
-		}
-		sample := make([]byte, span.size)
-		if _, err := reader.ReadAt(sample, span.offset); err != nil {
-			break
-		}
-		probeBudget -= len(sample)
+	for sample := range mp4ProbeSamples(reader, track, 8) {
 		if info, ok := parseVP9FrameHeader(sample); ok && info.width > 0 && info.height > 0 {
 			return uint64(info.width), uint64(info.height), true
 		}

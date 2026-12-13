@@ -84,7 +84,7 @@ func friendlyReportValue(kind StreamKind, identity, display string, values map[s
 		if name != "" {
 			return name
 		}
-	case "Width_Original", "Height_Original":
+	case "Width", "Height", "Width_Original", "Height_Original":
 		if px, err := strconv.ParseUint(value, 10, 64); err == nil && px > 0 {
 			return formatPixels(px)
 		}

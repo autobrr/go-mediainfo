@@ -133,6 +133,7 @@ func formatBitsPerPixelFrame(bitrate float64, width, height uint64, fps float64)
 
 // pixelDensityFromFields formats Bits/(Pixel*Frame) from canonical field values,
 // preserving full rational frame-rate precision when numerator/denominator match.
+// Theora's fraction is derived from its decimal rate, which v23.04 and v26.10 divide by.
 func pixelDensityFromFields(get func(string) string) string {
 	bps, _ := strconv.ParseFloat(get("BitRate"), 64)
 	if bps <= 0 && get("Format") != "Theora" {
@@ -141,7 +142,7 @@ func pixelDensityFromFields(get func(string) string) string {
 	w, _ := strconv.ParseUint(get("Width"), 10, 64)
 	h, _ := strconv.ParseUint(get("Height"), 10, 64)
 	fps, _ := strconv.ParseFloat(get("FrameRate"), 64)
-	if fps > 0 {
+	if fps > 0 && get("Format") != "Theora" {
 		num, numErr := strconv.ParseFloat(get("FrameRate_Num"), 64)
 		den, denErr := strconv.ParseFloat(get("FrameRate_Den"), 64)
 		if numErr == nil && denErr == nil && num > 0 && den > 0 {

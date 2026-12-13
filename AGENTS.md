@@ -40,7 +40,7 @@ Never put release names or media-library paths in anything that lands on GitHub:
 
 - Matroska display defaults (issue #84). With DisplayUnit 0, each missing display axis defaults to the corresponding pixel dimension after PixelCrop. Two authored Matroska controls with no display dimensions and non-square codec SAR retain the codec ratio as primary in v23.04. Use the defaulted container ratio as primary and retain the distinct codec ratio as Original.
 
-Do not change these back to official. Each line is a measured fact, a newer upstream convention, or a safety rule, except the specific maintainer-approved conventions in ADR 0002 (DVD gaps) and ADR 0003 (visible pixel aspect ratio). Before you add a line, read `docs/adr/0001-parity-baseline-and-output-scope.md`: it sets when v26.10 behavior wins and which outputs count.
+Do not change these back to official. Each line is a measured fact, a newer upstream convention, or a safety rule, except the specific maintainer-approved conventions in ADR 0002 (DVD gaps), ADR 0003 (visible pixel aspect ratio) and the AVC geometry line below. Before you add a line, read `docs/adr/0001-parity-baseline-and-output-scope.md`: it sets when v26.10 behavior wins and which outputs count.
 
 DVD uses the reference in `docs/adr/0002-dvd-parity-reference.md`. Keep evidence-backed corrections and safety rules even when that reference disagrees.
 

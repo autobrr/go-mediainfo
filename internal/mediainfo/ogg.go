@@ -465,7 +465,6 @@ func canonicalOggVideoStream(stream *oggLogicalStream, duration float64, frameCo
 		fillGeneratedStructured(store, ref, "FrameCount", strconv.FormatUint(frameCount, 10))
 	}
 	store.Fill(ref, "Compression_Mode", "Lossy", fillReplace)
-	// Like v23.04, density divides by the reported decimal frame rate.
 	builder.Text("Bits/(Pixel*Frame)", pixelDensityFromFields(func(name string) string {
 		value, _ := store.Get(ref, fieldName(name))
 		return value

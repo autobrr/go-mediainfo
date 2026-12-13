@@ -274,9 +274,9 @@ func storedScalarValues(stream *storedStream) map[string]string {
 	values := make(map[string]string, len(stream.Fields))
 	for _, entry := range stream.Fields {
 		key := firstNonEmpty(entry.StructuredKey, string(entry.Name))
-		// A public JSONRaw ratio override takes precedence over the old display row.
+		// A public JSONRaw override takes precedence over the old display row.
 		if stream.Kind == StreamVideo && entry.Options.ShowStructured && entry.Node != nil &&
-			(key == "PixelAspectRatio" || key == "DisplayAspectRatio") &&
+			slices.Contains([]string{"Width", "Height", "PixelAspectRatio", "DisplayAspectRatio", "BitRate", "BitRate_Nominal", "FrameRate"}, key) &&
 			(entry.Node.Kind == structuredString || entry.Node.Kind == structuredNumber) {
 			values[key] = entry.Node.Text
 		}

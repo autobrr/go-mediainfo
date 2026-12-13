@@ -46,7 +46,9 @@ func (info *MP4Info) collectFragmentSamples(r io.ReaderAt, fileSize int64) {
 	for i := range info.Tracks {
 		track := &info.Tracks[i]
 		isVP9 := track.Kind == StreamVideo && track.Format == "VP9"
-		if track.ID != 0 && (track.avcNALLengthSize > 0 || isVP9) && len(track.SampleSizeHead) < mp4SampleSizeHeadMax {
+		// HEVC needs its samples only when hvcC leaves the SPS in-band.
+		isInbandHEVC := track.hevcNALLengthSize > 0 && track.visualGeometry.sps.Width == 0
+		if track.ID != 0 && (track.avcNALLengthSize > 0 || isVP9 || isInbandHEVC) && len(track.SampleSizeHead) < mp4SampleSizeHeadMax {
 			tracks[track.ID] = track
 		}
 	}

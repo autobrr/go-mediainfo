@@ -88,6 +88,9 @@ type Stream struct {
 	// legacyRecomputePAR requests implicit PixelAspectRatio recalculation after a
 	// geometry edit even when JSONSkipComputed disables other derived fields.
 	legacyRecomputePAR bool
+	// legacyStaleRows names the unchanged Video rows whose scalar or density input
+	// the caller edited.
+	legacyStaleRows []string
 	// canonicalSeed retains parser-direct entries until analysis attaches the report store.
 	canonicalSeed []fieldEntry
 	// canonicalPolicy retains format-neutral projection policy until adapters publish legacy flags.

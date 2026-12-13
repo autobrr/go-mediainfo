@@ -369,6 +369,52 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 	mutated.Streams[0].Fields = append(append([]Field(nil), report.Streams[0].Fields...), Field{Name: "Title", Value: "Edited"})
 	verify("legacy-rebuild", mutated)
 
+	// A scalar edit refreshes its unchanged row and the density row in every row output.
+	const rate, bitRate = "30.000 FPS", "474 kb/s"
+	for _, tc := range []struct {
+		name, rate, bitRate, density string
+		mutate                       func(*Stream)
+	}{
+		{"width_json", rate, bitRate, "0.066", func(s *Stream) { s.JSON["Width"] = "800" }},
+		{"width_raw", rate, bitRate, "0.066", func(s *Stream) { s.JSONRaw = map[string]string{"Width": "800"} }},
+		{"height_row", rate, bitRate, "0.066", func(s *Stream) { s.Fields = setFieldValue(s.Fields, "Height", "600 pixels") }},
+		{"bitrate_json", rate, "947 kb/s", "0.263", func(s *Stream) { s.JSON["BitRate"] = "947366" }},
+		{"bitrate_raw", rate, "947 kb/s", "0.263", func(s *Stream) { s.JSONRaw = map[string]string{"BitRate": "947366"} }},
+		{"rate_json", "60.000 FPS", bitRate, "0.066", func(s *Stream) { s.JSON["FrameRate"] = "60.000" }},
+		{"rate_raw", "60.000 FPS", bitRate, "0.066", func(s *Stream) { s.JSONRaw = map[string]string{"FrameRate": `"60.000"`} }},
+		{"rate_fraction", "23.976 (24000/1001) FPS", bitRate, "0.165", func(s *Stream) {
+			s.JSON["FrameRate"], s.JSON["FrameRate_Num"], s.JSON["FrameRate_Den"] = "23.976", "24000", "1001"
+		}},
+		{"replacement_parser_override", rate, bitRate, "0.133", func(s *Stream) {
+			s.JSON["BitRate"] = "474100"
+			s.canonicalPolicy.CanonicalScalarOverrides = map[string]legacyCanonicalScalar{"BitRate": {Value: "478000", Override: "474100"}}
+		}},
+		{"deleted_input", rate, bitRate, "0.132", func(s *Stream) { delete(s.JSON, "Width"); delete(s.JSON, "BitRate") }},
+		{"explicit_rows", "50.000 FPS", "900 kb/s", "0.500", func(s *Stream) {
+			s.JSON["FrameRate"], s.JSON["BitRate"] = "60.000", "947366"
+			s.Fields = setFieldValue(s.Fields, "Frame rate", "50.000 FPS")
+			s.Fields = setFieldValue(s.Fields, "Bit rate", "900 kb/s")
+			s.Fields = setFieldValue(s.Fields, "Bits/(Pixel*Frame)", "0.500")
+		}},
+	} {
+		edited := report
+		edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+		tc.mutate(&edited.Streams[0])
+		_, friendly, _ := strings.Cut(normalizeText(RenderText([]Report{edited})), "\nVideo\n")
+		csv, html := RenderCSV([]Report{edited}), RenderHTML([]Report{edited})
+		for label, want := range map[string]string{"Frame rate": tc.rate, "Bit rate": tc.bitRate, "Bits/(Pixel*Frame)": tc.density} {
+			if !strings.Contains(friendly, padRight(label, textLabelWidth)+": "+want+"\n") ||
+				!strings.Contains(csv, label+","+want+"\n") || !strings.Contains(html, "<td>"+label+"</td><td>"+want+"</td>") {
+				t.Errorf("%s: friendly, CSV or HTML missing %s %q:\n%s\n%s", tc.name, label, want, friendly, csv)
+			}
+		}
+		// Raw text always derives density and has never shown an edited row.
+		raw := normalizeText(RenderTextWithOptions([]Report{edited}, TextRenderOptions{Language: "raw"}))
+		if tc.name != "explicit_rows" && !strings.Contains(raw, padRawTextLabel("Bits-(Pixel*Frame)", 33)+": "+tc.density+"\n") {
+			t.Errorf("%s: raw text missing density %q:\n%s", tc.name, tc.density, raw)
+		}
+	}
+
 	// Missing prerequisites (including nominal-only bitrate without selected BitRate) must produce no guessed density.
 	for _, tc := range []struct {
 		name string
@@ -397,19 +443,26 @@ func TestOggTheoraIntegratedOutputContractIssue60(t *testing.T) {
 		})
 	}
 
-	// Like v23.04, density uses the reported 26.667 FPS. The exact 80/3 gives 0.132.
-	rounded := Report{
-		General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}}},
-		Streams: []Stream{canonicalOggVideoStream(&oggLogicalStream{
-			serial: 5, format: "Theora", width: 400, height: 300, frameRateNum: 80, frameRateDen: 3, derivedBitRate: 420801,
-		}, 0, 0)},
-	}
-	attachCanonicalStore(&rounded)
-	if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": 0.131\n"; !strings.Contains(normalizeText(RenderText([]Report{rounded})), want) {
-		t.Errorf("rounded rate friendly text missing %q", want)
-	}
-	if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": 0.131\n"; !strings.Contains(normalizeText(RenderTextWithOptions([]Report{rounded}, TextRenderOptions{Language: "raw"})), want) {
-		t.Errorf("rounded rate raw text missing %q", want)
+	// Like v23.04, density uses the reported decimal rate. The exact 80/3 gives
+	// 0.132, and the reported 24000/1001 fraction gives 513.228.
+	for _, tc := range []struct {
+		stream oggLogicalStream
+		want   string
+	}{
+		{oggLogicalStream{serial: 5, format: "Theora", width: 400, height: 300, frameRateNum: 80, frameRateDen: 3, derivedBitRate: 420801}, "0.131"},
+		{oggLogicalStream{serial: 6, format: "Theora", width: 16, height: 16, frameRateNum: 24000, frameRateDen: 1001, derivedBitRate: 3150124}, "513.229"},
+	} {
+		rounded := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Ogg"}}},
+			Streams: []Stream{canonicalOggVideoStream(&tc.stream, 0, 0)},
+		}
+		attachCanonicalStore(&rounded)
+		if want := padRight("Bits/(Pixel*Frame)", textLabelWidth) + ": " + tc.want + "\n"; !strings.Contains(normalizeText(RenderText([]Report{rounded})), want) {
+			t.Errorf("rounded rate friendly text missing %q", want)
+		}
+		if want := padRawTextLabel("Bits-(Pixel*Frame)", 33) + ": " + tc.want + "\n"; !strings.Contains(normalizeText(RenderTextWithOptions([]Report{rounded}, TextRenderOptions{Language: "raw"})), want) {
+			t.Errorf("rounded rate raw text missing %q", want)
+		}
 	}
 
 	// Non-square PAR Theora through public AnalyzeFile: 320x240 with PAR 4:3 -> DAR 1.778 (16:9).
@@ -555,6 +608,7 @@ func TestSampledDimensionsRequireStreamParserEvidenceIssue88(t *testing.T) {
 			{"map", func(s *Stream) { s.JSON["FrameRate"] = "30.000" }, "30.000", "60", "30", "1"},
 			{"raw_number", raw("FrameRate", "30.000"), "30.000", "60", "30", "1"},
 			{"raw_quoted", raw("FrameRate", `"30.000"`), "30.000", "60", "30", "1"},
+			{"no_matching_fraction", func(s *Stream) { s.JSON["FrameRate"] = "23.500" }, "23.500", "47", "", ""},
 			{"map_explicit_ratio", func(s *Stream) {
 				s.JSON["FrameRate"], s.JSON["FrameRate_Num"], s.JSON["FrameRate_Den"] = "30.000", "90", "3"
 			}, "30.000", "60", "90", "3"},
@@ -571,6 +625,12 @@ func TestSampledDimensionsRequireStreamParserEvidenceIssue88(t *testing.T) {
 			jsonOut := strings.ReplaceAll(RenderJSON([]Report{edited}), `"`, "")
 			xmlOut := RenderXML([]Report{edited})
 			for _, want := range [][2]string{{"FrameRate", tc.rate}, {"FrameCount", tc.count}, {"FrameRate_Num", tc.num}, {"FrameRate_Den", tc.den}} {
+				if want[1] == "" {
+					if strings.Contains(jsonOut, want[0]+":") || strings.Contains(xmlOut, "<"+want[0]+">") {
+						t.Errorf("%s invented %s:\n%s", tc.name, want[0], jsonOut)
+					}
+					continue
+				}
 				if !strings.Contains(jsonOut, want[0]+":"+want[1]+",") {
 					t.Errorf("%s JSON lost %s=%s:\n%s", tc.name, want[0], want[1], jsonOut)
 				}
@@ -1390,13 +1450,15 @@ func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
 		return edited
 	}
 	for _, tc := range []struct {
-		key    string
-		values []string
-		want   string
+		key       string
+		values    []string
+		want      string
+		label     string
+		text, raw string
 	}{
-		{"Width", []string{"640", `"640"`}, "1.325"},
-		{"Height", []string{"360", `"360"`}, "0.750"},
-		{"DisplayAspectRatio", []string{"1.333", `"1.333"`}, "0.755"},
+		{"Width", []string{"640", `"640"`}, "1.325", "Width", "640 pixels", "640 pixel"},
+		{"Height", []string{"360", `"360"`}, "0.750", "Height", "360 pixels", "360 pixel"},
+		{"DisplayAspectRatio", []string{"1.333", `"1.333"`}, "0.755", "Display aspect ratio", "4:3", "4:3"},
 	} {
 		for _, value := range tc.values {
 			edited := cloneEdited(func(s *Stream) { s.JSONRaw = map[string]string{tc.key: value} })
@@ -1407,13 +1469,14 @@ func TestVideoPixelAspectRatioAfterPublicEdit(t *testing.T) {
 				t.Errorf("raw %s=%s XML: want PAR %s", tc.key, value, tc.want)
 			}
 			assertVideoPAR(t, "raw "+tc.key+"="+value, edited, tc.want)
-			if tc.key == "DisplayAspectRatio" {
-				if want := padRight("Display aspect ratio", textLabelWidth) + ": 4:3\n"; !strings.Contains(normalizeText(RenderText([]Report{edited})), want) {
-					t.Errorf("raw %s=%s: friendly text missing %q", tc.key, value, want)
-				}
-				if want := padRawTextLabel("DisplayAspectRatio/String", 33) + ": 4:3\n"; !strings.Contains(normalizeText(RenderTextWithOptions([]Report{edited}, TextRenderOptions{Language: "raw"})), want) {
-					t.Errorf("raw %s=%s: raw text missing %q", tc.key, value, want)
-				}
+			if want := padRight(tc.label, textLabelWidth) + ": " + tc.text + "\n"; !strings.Contains(normalizeText(RenderText([]Report{edited})), want) {
+				t.Errorf("raw %s=%s: friendly text missing %q", tc.key, value, want)
+			}
+			if want := padRawTextLabel(tc.key+"/String", 33) + ": " + tc.raw + "\n"; !strings.Contains(normalizeText(RenderTextWithOptions([]Report{edited}, TextRenderOptions{Language: "raw"})), want) {
+				t.Errorf("raw %s=%s: raw text missing %q", tc.key, value, want)
+			}
+			if !strings.Contains(RenderJSON([]Report{edited}), `"`+tc.key+`":`+value) {
+				t.Errorf("raw %s=%s: JSON changed the override's form", tc.key, value)
 			}
 		}
 	}
@@ -2170,19 +2233,6 @@ func TestPR286CodeRabbitRegressions(t *testing.T) {
 			writeBits(vol, &pos, 1, 1) // marker
 			return append([]byte{0x00, 0x00, 0x01, 0x20}, vol...)
 		}
-		chunk := func(id string, body []byte) []byte {
-			var b bytes.Buffer
-			b.WriteString(id)
-			_ = binary.Write(&b, binary.LittleEndian, uint32(len(body)))
-			b.Write(body)
-			if len(body)%2 == 1 {
-				b.WriteByte(0)
-			}
-			return b.Bytes()
-		}
-		list := func(typ string, body []byte) []byte {
-			return chunk("LIST", append([]byte(typ), body...))
-		}
 		type aviTrackSpec struct {
 			handler, compression string
 			w, h                 uint32
@@ -2195,13 +2245,13 @@ func TestPR286CodeRabbitRegressions(t *testing.T) {
 			binary.LittleEndian.PutUint32(avih[24:28], uint32(len(tracks)))
 			binary.LittleEndian.PutUint32(avih[32:36], tracks[0].w)
 			binary.LittleEndian.PutUint32(avih[36:40], tracks[0].h)
-			hdrl := chunk("avih", avih)
+			hdrl := riffChunk("avih", avih)
 			movi := make([]byte, 0, len(tracks)*32)
 			for i, tr := range tracks {
 				strh := make([]byte, 56)
 				if tr.handler == "mids" {
 					copy(strh, "mids")
-					hdrl = append(hdrl, list("strl", chunk("strh", strh))...)
+					hdrl = append(hdrl, riffList("strl", riffChunk("strh", strh))...)
 					continue
 				}
 				copy(strh[0:4], "vids")
@@ -2215,13 +2265,13 @@ func TestPR286CodeRabbitRegressions(t *testing.T) {
 				binary.LittleEndian.PutUint32(strf[8:12], tr.h)
 				binary.LittleEndian.PutUint16(strf[14:16], 24)
 				copy(strf[16:20], tr.compression)
-				hdrl = append(hdrl, list("strl", append(chunk("strh", strh), chunk("strf", strf)...))...)
+				hdrl = append(hdrl, riffList("strl", append(riffChunk("strh", strh), riffChunk("strf", strf)...))...)
 				id := []byte{'0', byte('0' + i), 'd', 'c'}
-				movi = append(movi, chunk(string(id), tr.payload)...)
+				movi = append(movi, riffChunk(string(id), tr.payload)...)
 			}
-			body := append([]byte("AVI "), list("hdrl", hdrl)...)
-			body = append(body, list("movi", movi)...)
-			return chunk("RIFF", body)
+			body := append([]byte("AVI "), riffList("hdrl", hdrl)...)
+			body = append(body, riffList("movi", movi)...)
+			return riffChunk("RIFF", body)
 		}
 
 		// Handler-only XVID/MP4V/DIVX tracks must run the MPEG-4 Visual probe.
@@ -2484,24 +2534,21 @@ func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
 	t.Run("mp4_inband_hevc_sps_fills_only_missing_configuration", func(t *testing.T) {
 		track := mp4GeometryTrackSpec{
 			id: 1, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "hev1", stsdW: 640, stsdH: 480,
-			codecBox: "hvcC", codecData: buildHVCCRecord(nil, nil), sampleData: lengthPrefixAVCNAL(hevcSPS8bit),
+			codecBox: "hvcC", codecData: buildHVCCRecord(nil, nil), sampleData: lengthPrefixAVCNAL(buildHEVCSPS(hevcSPSOpts{picWidth: 320, picHeight: 248, confWin: true, confBottom: 4, vui: true, sarIDC: 5, chromaLoc: -1})),
 		}
 		configured := track
 		configured.id = 2
 		configured.codecData = buildHVCCRecord(buildHEVCSPS(hevcSPSOpts{picWidth: 640, picHeight: 480, chromaLoc: -1}), nil)
 		report, err := AnalyzeFile(buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{track, configured}))
-		if err != nil || len(report.Streams) != 2 {
-			t.Fatalf("analysis failed: %v", err)
+		if err != nil {
+			t.Fatal(err)
 		}
-		xmlOut := RenderXML([]Report{report})
-		for i, want := range [][2]string{{"320", "240"}, {"640", "480"}} {
-			if v := report.Streams[i].JSON; v["Width"] != "640" || v["Sampled_Width"] != want[0] || v["Sampled_Height"] != want[1] {
-				t.Errorf("track %d = W:%s Sampled %sx%s, want 640 and %v", i+1, v["Width"], v["Sampled_Width"], v["Sampled_Height"], want)
-			}
-			if !strings.Contains(xmlOut, "<Sampled_Width>"+want[0]+"</Sampled_Width>") || !strings.Contains(xmlOut, "<Sampled_Height>"+want[1]+"</Sampled_Height>") {
-				t.Errorf("track %d XML missing Sampled %v", i+1, want)
-			}
-		}
+		assertVideoTracks(t, "in-band SPS", report,
+			[]string{"Width", "Sampled_Width", "Sampled_Height", "Stored_Width", "Stored_Height", "Width_Original", "Height_Original", "PixelAspectRatio", "DisplayAspectRatio"},
+			[][]string{
+				{"640", "320", "240", "", "248", "320", "240", "1.212", "1.616"},
+				{"640", "640", "480", "", "", "", "", "1.000", "1.333"},
+			})
 	})
 
 	t.Run("AudioESDSPreservedWithNestedESID5", func(t *testing.T) {
@@ -2525,14 +2572,18 @@ func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
 		}
 	})
 
-	t.Run("FragmentedMP4VP9TrackIsolation", func(t *testing.T) {
-		var movie, defaults bytes.Buffer
-		for id := uint32(1); id <= 2; id++ {
+	t.Run("FragmentedMP4SampledTrackIsolation", func(t *testing.T) {
+		var movie, defaults, hvcC bytes.Buffer
+		writeMP4Box(&hvcC, "hvcC", buildHVCCRecord(nil, nil))
+		for i, trak := range [][]byte{
+			buildTrackWithStsd("vide", "vp09"), buildTrackWithStsd("vide", "vp09"), buildTrackWithStsd("vide", "hev1", hvcC.Bytes()),
+		} {
+			id := uint32(i + 1)
 			var track bytes.Buffer
 			header := make([]byte, 36)
 			binary.BigEndian.PutUint32(header[12:], id)
 			writeMP4Box(&track, "tkhd", header)
-			track.Write(buildTrackWithStsd("vide", "vp09"))
+			track.Write(trak)
 			writeMP4Box(&movie, "trak", track.Bytes())
 			trex := make([]byte, 24)
 			binary.BigEndian.PutUint32(trex[4:], id)
@@ -2544,9 +2595,12 @@ func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
 		vp9Key := buildVP9KeyFrameWithSize(0, 0, 2, 0, 0, 1920, 1080, 1920, 1080)
 		vp9Inter := append([]byte(nil), vp9Key...)
 		vp9Inter[0] |= 1 << 2
+		// The only SPS is in the fragment: coded 1280x736, cropped to 1280x720.
+		hevc := lengthPrefixAVCNAL(buildHEVCSPS(hevcSPSOpts{picWidth: 1280, picHeight: 736, confWin: true, confBottom: 8, vui: true, sarIDC: 5, chromaLoc: -1}))
+		samples := [][]byte{vp9Inter, vp9Key, hevc}
 		fragment := func(dataOffset uint32) []byte {
 			var out bytes.Buffer
-			for i, size := range []int{len(vp9Inter), len(vp9Key)} {
+			for i, sample := range samples {
 				var track bytes.Buffer
 				tfhd := binary.BigEndian.AppendUint32(nil, 0)
 				tfhd = binary.BigEndian.AppendUint32(tfhd, uint32(i+1))
@@ -2560,7 +2614,7 @@ func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
 				if i == 0 {
 					run = binary.BigEndian.AppendUint32(run, dataOffset)
 				}
-				run = binary.BigEndian.AppendUint32(run, uint32(size))
+				run = binary.BigEndian.AppendUint32(run, uint32(len(sample)))
 				writeMP4Box(&track, "trun", run)
 				writeMP4Box(&out, "traf", track.Bytes())
 			}
@@ -2571,31 +2625,42 @@ func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
 			writeMP4Box(&file, "ftyp", []byte("isom"))
 			writeMP4Box(&file, "moov", movie.Bytes())
 			writeMP4Box(&file, "moof", fragment(uint32(len(fragment(0))+16)))
-			writeMP4Box(&file, dataBox, append(append([]byte(nil), vp9Inter...), vp9Key...))
+			writeMP4Box(&file, dataBox, slices.Concat(samples...))
 			path := filepath.Join(t.TempDir(), dataBox+".mp4")
 			if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
 				t.Fatal(err)
 			}
 			report, err := AnalyzeFile(path)
-			if err != nil || len(report.Streams) != 2 {
-				t.Fatalf("%s: analysis failed: %v", dataBox, err)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if v := report.Streams[0].JSON; v["Sampled_Width"] != "" || v["Sampled_Height"] != "" {
-				t.Errorf("%s track 1 (interframe) leaked Sampled %sx%s", dataBox, v["Sampled_Width"], v["Sampled_Height"])
-			}
-			wantW, wantH := "", ""
+			keys := []string{"Sampled_Width", "Sampled_Height", "Stored_Height", "Width_Original", "Height_Original", "PixelAspectRatio", "DisplayAspectRatio"}
+			container := []string{"", "", "", "", "", "1.000", "1.778"}
+			wants := [][]string{container, container, container}
 			if dataBox == "mdat" {
-				wantW, wantH = "1920", "1080"
+				wants[1] = []string{"1920", "1080", "", "", "", "1.000", "1.778"}
+				wants[2] = []string{"1280", "720", "736", "1280", "720", "1.212", "2.155"}
 			}
-			if v := report.Streams[1].JSON; v["Sampled_Width"] != wantW || v["Sampled_Height"] != wantH {
-				t.Errorf("%s track 2 Sampled = %sx%s, want %sx%s", dataBox, v["Sampled_Width"], v["Sampled_Height"], wantW, wantH)
-			}
-			if dataBox == "mdat" {
-				xmlOut := RenderXML([]Report{report})
-				if !strings.Contains(xmlOut, "<Sampled_Width>1920</Sampled_Width>") || !strings.Contains(xmlOut, "<Sampled_Height>1080</Sampled_Height>") {
-					t.Errorf("mdat XML missing fragmented VP9 Sampled dimensions")
-				}
-			}
+			assertVideoTracks(t, dataBox, report, keys, wants)
 		}
 	})
+}
+
+// assertVideoTracks checks each video track's JSON and XML values for keys. An
+// empty wanted value means the field is absent.
+func assertVideoTracks(t *testing.T, label string, report Report, keys []string, wants [][]string) {
+	t.Helper()
+	xmlTracks := strings.Split(RenderXML([]Report{report}), `<track type="Video"`)[1:]
+	if len(report.Streams) != len(wants) || len(xmlTracks) != len(wants) {
+		t.Fatalf("%s: got %d streams and %d XML video tracks, want %d", label, len(report.Streams), len(xmlTracks), len(wants))
+	}
+	for i, want := range wants {
+		for j, key := range keys {
+			_, xmlValue, found := strings.Cut(xmlTracks[i], "<"+key+">")
+			xmlValue, _, _ = strings.Cut(xmlValue, "</"+key+">")
+			if got := report.Streams[i].JSON[key]; got != want[j] || xmlValue != want[j] || found != (want[j] != "") {
+				t.Errorf("%s track %d %s: JSON %q, XML %q, want %q", label, i+1, key, got, xmlValue, want[j])
+			}
+		}
+	}
 }

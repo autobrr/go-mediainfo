@@ -209,22 +209,22 @@ func TestAVITruncatedChunkExtraUsesDeclaredBoundary(t *testing.T) {
 	}
 }
 
+func riffChunk(id string, body []byte) []byte {
+	out := binary.LittleEndian.AppendUint32([]byte(id), uint32(len(body)))
+	out = append(out, body...)
+	if len(body)%2 == 1 {
+		out = append(out, 0)
+	}
+	return out
+}
+
+func riffList(kind string, body []byte) []byte {
+	return riffChunk("LIST", append([]byte(kind), body...))
+}
+
 func TestAVIRawDensityRetainsFullPrecisionFrameRate(t *testing.T) {
 	// Construct a minimal AVI with 853x480 DIB video, 12 frames at 372827025/16777216 (~22.222222) fps,
 	// and 14,745,600 payload bytes in idx1: full-precision density is 24.009, while 3-decimal 22.222 gives 24.010.
-	chunk := func(id string, body []byte) []byte {
-		var out bytes.Buffer
-		out.WriteString(id)
-		_ = binary.Write(&out, binary.LittleEndian, uint32(len(body)))
-		out.Write(body)
-		if len(body)%2 == 1 {
-			out.WriteByte(0)
-		}
-		return out.Bytes()
-	}
-	list := func(kind string, body []byte) []byte {
-		return chunk("LIST", append([]byte(kind), body...))
-	}
 	avih := make([]byte, 56)
 	binary.LittleEndian.PutUint32(avih[0:4], 45000) // us per frame
 	binary.LittleEndian.PutUint32(avih[16:20], 12)
@@ -254,12 +254,12 @@ func TestAVIRawDensityRetainsFullPrecisionFrameRate(t *testing.T) {
 		idx1.Write(entry)
 	}
 
-	hdrl := list("hdrl", append(chunk("avih", avih), list("strl", append(chunk("strh", strh), chunk("strf", strf)...))...))
-	movi := list("movi", chunk("00db", make([]byte, 16)))
+	hdrl := riffList("hdrl", append(riffChunk("avih", avih), riffList("strl", append(riffChunk("strh", strh), riffChunk("strf", strf)...))...))
+	movi := riffList("movi", riffChunk("00db", make([]byte, 16)))
 	riffBody := append([]byte("AVI "), hdrl...)
 	riffBody = append(riffBody, movi...)
-	riffBody = append(riffBody, chunk("idx1", idx1.Bytes())...)
-	data := chunk("RIFF", riffBody)
+	riffBody = append(riffBody, riffChunk("idx1", idx1.Bytes())...)
+	data := riffChunk("RIFF", riffBody)
 
 	path := filepath.Join(t.TempDir(), "rational-fps.avi")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -297,19 +297,6 @@ func TestAVIRawDensityRetainsFullPrecisionFrameRate(t *testing.T) {
 }
 
 func TestAVISampledDimensionsFromStreamHeaders(t *testing.T) {
-	chunk := func(id string, body []byte) []byte {
-		var out bytes.Buffer
-		out.WriteString(id)
-		_ = binary.Write(&out, binary.LittleEndian, uint32(len(body)))
-		out.Write(body)
-		if len(body)%2 == 1 {
-			out.WriteByte(0)
-		}
-		return out.Bytes()
-	}
-	list := func(kind string, body []byte) []byte {
-		return chunk("LIST", append([]byte(kind), body...))
-	}
 	type aviTrackSpec struct {
 		headerSize  uint32
 		zeroPlanes  bool
@@ -331,7 +318,7 @@ func TestAVISampledDimensionsFromStreamHeaders(t *testing.T) {
 		binary.LittleEndian.PutUint32(avih[32:36], tracks[0].strfW)
 		binary.LittleEndian.PutUint32(avih[36:40], tracks[0].strfH)
 
-		hdrlBody := chunk("avih", avih)
+		hdrlBody := riffChunk("avih", avih)
 		var moviBody bytes.Buffer
 		for _, tr := range tracks {
 			strh := make([]byte, 56)
@@ -354,16 +341,16 @@ func TestAVISampledDimensionsFromStreamHeaders(t *testing.T) {
 			binary.LittleEndian.PutUint16(strf[14:16], tr.bits)
 			copy(strf[16:20], tr.compression)
 
-			hdrlBody = append(hdrlBody, list("strl", append(chunk("strh", strh), chunk("strf", strf)...))...)
-			moviBody.Write(chunk(tr.chunkID, tr.payload))
+			hdrlBody = append(hdrlBody, riffList("strl", append(riffChunk("strh", strh), riffChunk("strf", strf)...))...)
+			moviBody.Write(riffChunk(tr.chunkID, tr.payload))
 			if tr.second != nil {
-				moviBody.Write(chunk(tr.chunkID, tr.second))
+				moviBody.Write(riffChunk(tr.chunkID, tr.second))
 			}
 		}
-		riffBody := append([]byte("AVI "), list("hdrl", hdrlBody)...)
-		riffBody = append(riffBody, list("movi", moviBody.Bytes())...)
+		riffBody := append([]byte("AVI "), riffList("hdrl", hdrlBody)...)
+		riffBody = append(riffBody, riffList("movi", moviBody.Bytes())...)
 		path := filepath.Join(t.TempDir(), "sampled.avi")
-		if err := os.WriteFile(path, chunk("RIFF", riffBody), 0o600); err != nil {
+		if err := os.WriteFile(path, riffChunk("RIFF", riffBody), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		report, err := AnalyzeFile(path)

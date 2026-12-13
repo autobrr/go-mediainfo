@@ -514,7 +514,8 @@ func buildJSONComputedFields(kind StreamKind, fields []jsonKV, containerFormat s
 		if !skipFrameRateRatio && (containerFormat == "MPEG-4" || containerFormat == "MPEG-TS" || containerFormat == "BDAV" || containerFormat == "Matroska") &&
 			jsonFieldValue(fields, "FrameRate_Num") == "" && jsonFieldValue(fields, "FrameRate_Den") == "" {
 			num, den := rationalizeFrameRate(frameRate)
-			if num > 0 && den > 0 {
+			// A rate that matches no fraction at display precision has none to report.
+			if num > 0 && math.Abs(float64(num)/float64(den)-frameRate) < 0.0005 {
 				out = append(out, jsonKV{Key: "FrameRate_Num", Val: strconv.Itoa(num)})
 				out = append(out, jsonKV{Key: "FrameRate_Den", Val: strconv.Itoa(den)})
 			}

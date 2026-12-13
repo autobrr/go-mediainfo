@@ -367,6 +367,15 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					streams = append(streams, buildMP4ChapterMenu(file, track))
 					continue
 				}
+				var hevcHDR hevcHDRInfo
+				if track.Kind == StreamVideo && track.Format == "HEVC" {
+					var sps h264SPSInfo
+					hevcHDR, sps = probeMP4HEVC(file, track)
+					if track.visualGeometry.sps.Width == 0 && sps.Width > 0 {
+						track.visualGeometry.sps = sps
+						applyMP4VisualGeometryToTrack(&track)
+					}
+				}
 				if track.ID > 0 {
 					value := strconv.FormatUint(uint64(track.ID), 10)
 					fields = appendFieldUnique(fields, Field{Name: "ID", Value: value})
@@ -774,12 +783,7 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 				}
 				if track.Kind == StreamVideo && track.Format == "HEVC" {
-					hdr, sps := probeMP4HEVC(file, track)
-					applyMP4HEVCProbe(builder, hdr, track)
-					if sps.Width > 0 && !builder.HasStructured("Sampled_Width") {
-						builder.Structured("Sampled_Width", strconv.FormatUint(sps.Width, 10))
-						builder.Structured("Sampled_Height", strconv.FormatUint(sps.Height, 10))
-					}
+					applyMP4HEVCProbe(builder, hevcHDR, track)
 				}
 				var trackEncoder encoderLibrary
 				var trackEncodingSettings string
