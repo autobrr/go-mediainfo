@@ -109,19 +109,27 @@ func probeMP4AC3(reader io.ReaderAt, track MP4Track) (ac3Info, bool) {
 }
 
 // probeMP4HEVC merges configuration-record SEI with a bounded prefix of
-// length-prefixed HEVC samples.
-func probeMP4HEVC(reader io.ReaderAt, track MP4Track) hevcHDRInfo {
+// length-prefixed HEVC samples. It also returns the first in-band SPS.
+func probeMP4HEVC(reader io.ReaderAt, track MP4Track) (hevcHDRInfo, h264SPSInfo) {
 	result := track.hevcSEI
+	var sps h264SPSInfo
 	if track.hevcNALLengthSize <= 0 {
-		return result
+		return result, sps
 	}
+	info := &result
 	for _, sample := range readMP4SampleHead(reader, track, mp4CodecProbeSamples) {
-		parseHEVCSampleHDR(sample, track.hevcNALLengthSize, &result)
+		if parsed, ok := parseHEVCSampleHDR(sample, track.hevcNALLengthSize, info); ok && sps.Width == 0 {
+			sps = parsed
+		}
 		if result.hasMastering && result.maxCLL > 0 && result.maxFALL > 0 && result.x265Seen {
-			break
+			if sps.Width > 0 {
+				break
+			}
+			// The SEI result is complete. Later samples supply only the SPS.
+			info = &hevcHDRInfo{}
 		}
 	}
-	return result
+	return result, sps
 }
 
 // probeMP4AVC extracts x264 metadata, the first pic-timing clock timestamp,

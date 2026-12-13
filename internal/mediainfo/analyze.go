@@ -774,7 +774,12 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 					}
 				}
 				if track.Kind == StreamVideo && track.Format == "HEVC" {
-					applyMP4HEVCProbe(builder, probeMP4HEVC(file, track), track)
+					hdr, sps := probeMP4HEVC(file, track)
+					applyMP4HEVCProbe(builder, hdr, track)
+					if sps.Width > 0 && !builder.HasStructured("Sampled_Width") {
+						builder.Structured("Sampled_Width", strconv.FormatUint(sps.Width, 10))
+						builder.Structured("Sampled_Height", strconv.FormatUint(sps.Height, 10))
+					}
 				}
 				var trackEncoder encoderLibrary
 				var trackEncodingSettings string

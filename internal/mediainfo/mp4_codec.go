@@ -315,11 +315,7 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		canonicalFacts.x265Settings = hevcSEI.x265Settings
 		fields = append(fields, hevcFields...)
 	} else if sampleType == "mp4v" {
-		esds, ok := findMP4ChildBox(entry, mp4VisualSampleEntryHeaderSize, "esds")
-		if !ok {
-			esds, ok = findMP4BoxByName(entry, "esds")
-		}
-		if ok && len(esds) > 4 {
+		if esds, ok := findMP4ChildBox(entry, mp4VisualSampleEntryHeaderSize, "esds"); ok && len(esds) > 4 {
 			if dsi := findESDSDecoderSpecificInfo(esds[4:]); len(dsi) > 0 {
 				if vol := parseMPEG4Visual(dsi); vol.Width > 0 && vol.Height > 0 {
 					geomInput.sampledWidth = vol.Width

@@ -520,8 +520,17 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 	containerDAR, dispW, dispH, hasContainer := matroskaContainerDisplayRatio(facts.video)
 	var containerPARStr, containerDARStr string
 	if hasContainer {
+		// The display ratio describes the pixels that remain after PixelCrop.
+		visibleW, visibleH := width, height
+		if v := facts.video; v.cropLeft|v.cropRight|v.cropTop|v.cropBottom != 0 {
+			w, okW := safeSubtractCrop(v.pixelWidth, v.cropLeft, v.cropRight)
+			h, okH := safeSubtractCrop(v.pixelHeight, v.cropTop, v.cropBottom)
+			if okW && okH {
+				visibleW, visibleH = w, h
+			}
+		}
 		containerDARStr = formatRatio3(float64(containerDAR))
-		containerPARStr = formatRatio3(float64(containerDAR * float32(height) / float32(width)))
+		containerPARStr = formatRatio3(float64(containerDAR * float32(visibleH) / float32(visibleW)))
 		hasContainer = containerPARStr != "" && containerDARStr != ""
 	}
 

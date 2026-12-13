@@ -1,6 +1,10 @@
 package mediainfo
 
-import "testing"
+import (
+	"bytes"
+	"encoding/binary"
+	"testing"
+)
 
 // Real SPS NAL units (nal_unit_type 33) extracted from x265-encoded MP4 samples.
 // They carry no encoder version, so they are safe to assert against across builds.
@@ -149,5 +153,43 @@ func TestParseHEVCConfigTierAlwaysEmitted(t *testing.T) {
 	_, highFields, _, _ := parseHEVCConfig(highConfig)
 	if got := findField(highFields, "Format tier"); got != "High" {
 		t.Errorf("High tier: Format tier = %q, want High", got)
+	}
+}
+
+// The search for a late in-band SPS must not merge a later mastering display
+// into the HDR metadata that an earlier sample completed.
+func TestProbeMP4HEVCLateSPSKeepsCompletedHDR(t *testing.T) {
+	hdrSample := func(primaries [8]uint16, maxLum, minLum uint32, maxCLL, maxFALL uint16) []byte {
+		nal := []byte{0x4E, 0x01, 137, 24}
+		for _, value := range primaries {
+			nal = binary.BigEndian.AppendUint16(nal, value)
+		}
+		nal = binary.BigEndian.AppendUint32(nal, maxLum)
+		nal = binary.BigEndian.AppendUint32(nal, minLum)
+		nal = append(nal, 144, 4)
+		nal = binary.BigEndian.AppendUint16(nal, maxCLL)
+		nal = binary.BigEndian.AppendUint16(nal, maxFALL)
+		return append(lengthPrefixAVCNAL(nal), lengthPrefixAVCNAL(hevcUserDataSEINAL("x265 - 9.9"))...)
+	}
+	track := MP4Track{hevcNALLengthSize: 4, chunkOffsetsHead: []uint64{0}}
+	var data []byte
+	for _, sample := range [][]byte{
+		hdrSample([8]uint16{13250, 34500, 7500, 3000, 34000, 16000, 15635, 16450}, 10000000, 1, 1000, 400),
+		hdrSample([8]uint16{8500, 39850, 6550, 2300, 35400, 14600, 15635, 16450}, 40000000, 50, 4000, 800),
+		lengthPrefixAVCNAL(hevcSPS8bit),
+	} {
+		track.SampleSizeHead = append(track.SampleSizeHead, uint32(len(sample)))
+		data = append(data, sample...)
+	}
+	hdr, sps := probeMP4HEVC(bytes.NewReader(data), track)
+	want := hevcHDRInfo{
+		masteringPrimaries: "Display P3", masteringLuminanceMin: 0.0001, masteringLuminanceMax: 1000, hasMastering: true,
+		maxCLL: 1000, maxFALL: 400, x265Library: "x265 9.9", x265Seen: true,
+	}
+	if hdr != want {
+		t.Errorf("HDR = %+v, want %+v", hdr, want)
+	}
+	if sps.Width != 320 || sps.Height != 240 {
+		t.Errorf("SPS = %dx%d, want 320x240", sps.Width, sps.Height)
 	}
 }

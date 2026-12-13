@@ -434,7 +434,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 						continue
 					}
 					if format == "MPEG-4 Visual" {
-						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 64}
+						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 64, headerStrip: stream.mkvHeaderStripBytes}
 						continue
 					}
 					if format == "VP8" || format == "VP9" || format == "AV1" {
