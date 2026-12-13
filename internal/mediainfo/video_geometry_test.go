@@ -476,6 +476,15 @@ func TestSampledDimensionsRequireStreamParserEvidenceIssue88(t *testing.T) {
 			{"duration_row", func(s *Stream) { s.Fields = setFieldValue(s.Fields, "Duration", "4 s 0 ms") }, `"FrameCount":"100"`},
 			{"duration_map", func(s *Stream) { s.JSON["Duration"] = "4.000" }, `"FrameCount":"100"`},
 			{"frame_rate_map", func(s *Stream) { s.JSON["FrameRate"] = "30.000" }, "\"FrameRate\":\"30.000\",\n\"FrameCount\":\"60\""},
+			{"duration_raw", func(s *Stream) { s.JSONRaw = map[string]string{"Duration": "4.000"} }, `"FrameCount":"100"`},
+			{"duration_raw_quoted", func(s *Stream) { s.JSONRaw = map[string]string{"Duration": `"4.000"`} }, `"FrameCount":"100"`},
+			{"frame_rate_raw", func(s *Stream) { s.JSONRaw = map[string]string{"FrameRate": "30.000"} }, "\"FrameRate\":30.000,\n\"FrameCount\":\"60\""},
+			{"frame_rate_raw_quoted", func(s *Stream) { s.JSONRaw = map[string]string{"FrameRate": `"30.000"`} }, "\"FrameRate\":\"30.000\",\n\"FrameCount\":\"60\""},
+			{"raw_duration_explicit_count", func(s *Stream) {
+				s.JSONRaw = map[string]string{"Duration": `"4.000"`}
+				s.JSON["FrameCount"] = "99"
+			}, `"FrameCount":"99"`},
+			{"raw_duration_explicit_raw_count", func(s *Stream) { s.JSONRaw = map[string]string{"Duration": "4.000", "FrameCount": "50"} }, `"FrameCount":50`},
 			{"explicit_count", func(s *Stream) {
 				s.Fields = setFieldValue(s.Fields, "Duration", "4 s 0 ms")
 				s.JSON["FrameCount"] = "99"
@@ -486,6 +495,73 @@ func TestSampledDimensionsRequireStreamParserEvidenceIssue88(t *testing.T) {
 			tc.edit(&edited.Streams[0])
 			if jsonOut := RenderJSON([]Report{edited}); !strings.Contains(jsonOut, tc.want) {
 				t.Errorf("%s lost %s:\n%s", tc.name, tc.want, jsonOut)
+			}
+			_, count, _ := strings.Cut(tc.want, `"FrameCount":`)
+			if want := "<FrameCount>" + strings.Trim(count, `"`) + "</FrameCount>"; !strings.Contains(RenderXML([]Report{edited}), want) {
+				t.Errorf("%s XML lost %s", tc.name, want)
+			}
+		}
+	})
+
+	t.Run("rate_edit_replaces_the_row_fraction", func(t *testing.T) {
+		stream, ok := parseMatroskaTrackEntry(slices.Concat(
+			buildMatroskaElement(mkvIDTrackNumber, encodeMatroskaUint(1)),
+			buildMatroskaElement(mkvIDTrackType, encodeMatroskaUint(1)),
+			buildMatroskaElement(mkvIDCodecID, []byte("V_VP8")),
+			buildMatroskaElement(mkvIDDefaultDuration, encodeMatroskaUint(41_708_333)),
+			buildMatroskaVideoSettings(1186, 720),
+		), 2.0, 3)
+		if !ok {
+			t.Fatal("VP8 TrackEntry did not parse")
+		}
+		report := Report{
+			General: Stream{Kind: StreamGeneral, Fields: []Field{{Name: "Format", Value: "Matroska"}}},
+			Streams: []Stream{stream},
+		}
+		attachCanonicalStore(&report)
+		if row := findField(report.Streams[0].Fields, "Frame rate"); row != "23.976 (24000/1001) FPS" {
+			t.Fatalf("starting row = %q", row)
+		}
+		raw := func(pairs ...string) func(*Stream) {
+			return func(s *Stream) {
+				s.JSONRaw = map[string]string{}
+				for i := 0; i < len(pairs); i += 2 {
+					s.JSONRaw[pairs[i]] = pairs[i+1]
+				}
+			}
+		}
+		for _, tc := range []struct {
+			name                  string
+			edit                  func(*Stream)
+			rate, count, num, den string
+		}{
+			{"unrelated", func(s *Stream) { s.JSON["Title"] = "Edited" }, "23.976", "48", "24000", "1001"},
+			{"same_rate_raw", raw("FrameRate", "23.976"), "23.976", "48", "24000", "1001"},
+			{"map", func(s *Stream) { s.JSON["FrameRate"] = "30.000" }, "30.000", "60", "30", "1"},
+			{"raw_number", raw("FrameRate", "30.000"), "30.000", "60", "30", "1"},
+			{"raw_quoted", raw("FrameRate", `"30.000"`), "30.000", "60", "30", "1"},
+			{"map_explicit_ratio", func(s *Stream) {
+				s.JSON["FrameRate"], s.JSON["FrameRate_Num"], s.JSON["FrameRate_Den"] = "30.000", "90", "3"
+			}, "30.000", "60", "90", "3"},
+			{"shared_denominator", func(s *Stream) {
+				s.JSON["FrameRate"], s.JSON["FrameRate_Num"], s.JSON["FrameRate_Den"] = "29.970", "30000", "1001"
+			}, "29.970", "60", "30000", "1001"},
+			{"shared_numerator", raw("FrameRate", `"30.000"`, "FrameRate_Den", "800"), "30.000", "60", "24000", "800"},
+			{"raw_explicit_ratio", raw("FrameRate", "30.000", "FrameRate_Num", "90", "FrameRate_Den", `"3"`), "30.000", "60", "90", "3"},
+		} {
+			edited := report
+			edited.Streams = []Stream{cloneLegacyStream(report.Streams[0])}
+			tc.edit(&edited.Streams[0])
+			// Raw numbers are unquoted, so compare the JSON without quotes.
+			jsonOut := strings.ReplaceAll(RenderJSON([]Report{edited}), `"`, "")
+			xmlOut := RenderXML([]Report{edited})
+			for _, want := range [][2]string{{"FrameRate", tc.rate}, {"FrameCount", tc.count}, {"FrameRate_Num", tc.num}, {"FrameRate_Den", tc.den}} {
+				if !strings.Contains(jsonOut, want[0]+":"+want[1]+",") {
+					t.Errorf("%s JSON lost %s=%s:\n%s", tc.name, want[0], want[1], jsonOut)
+				}
+				if !strings.Contains(xmlOut, "<"+want[0]+">"+want[1]+"</") {
+					t.Errorf("%s XML lost %s=%s:\n%s", tc.name, want[0], want[1], xmlOut)
+				}
 			}
 		}
 	})
@@ -867,6 +943,19 @@ func TestMatroskaGeometryThroughPublication(t *testing.T) {
 			videoSignalType: true, hasVideoFormat: true, videoFormat: videoFormat, chromaLoc: -1,
 		})
 	}
+	sar40x33 := buildH264SPSForGeometryTest(720, 480, true, 0, 0, 0, 0, 255, 40, 33)
+	zeroDisplayWidth := buildMatroskaElement(mkvIDTrackVideo, slices.Concat(
+		buildMatroskaElement(mkvIDPixelWidth, encodeMatroskaUint(720)),
+		buildMatroskaElement(mkvIDPixelHeight, encodeMatroskaUint(480)),
+		buildMatroskaElement(mkvIDDisplayWidth, []byte{0}),
+	))
+	codecRatio := map[string]string{
+		"PixelAspectRatio": "1.212", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.818", "DisplayAspectRatio_Original": "",
+	}
+	nearSquare := buildAVCCRecordForTest(buildH264SPSForGeometryTest(1920, 800, true, 0, 0, 0, 0, 255, 2501, 2500))
+	nearSquareRatios := map[string]string{
+		"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "2.400", "DisplayAspectRatio_Original": "2.401",
+	}
 	// registered ATSC user data carrying active_format 8
 	afd8 := []byte{0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, 'D', 'T', 'G', '1', 0x41, 0xF8, 0x80}
 
@@ -942,6 +1031,10 @@ func TestMatroskaGeometryThroughPublication(t *testing.T) {
 		{"half_step_codec_1_9875", avc, buildAVCCRecordForTest(avcSPS(1600, 800, 5, 0)), buildMatroskaVideoSettings(1590, 800), nil, map[string]string{
 			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.988", "DisplayAspectRatio_Original": "",
 		}, nil},
+		{"zero_display_width_private_sps", avc, buildAVCCRecordForTest(sar40x33), zeroDisplayWidth, nil, codecRatio, nil},
+		{"zero_display_width_inband_sps", avc, []byte{1, 0x64, 0, 0x1F, 0xFF, 0xE0, 0}, zeroDisplayWidth, [][]byte{sar40x33, {0x68, 0xE8, 0x43, 0x82, 0xB2, 0xC8, 0xB0}, {0x65, 0x88, 0x80}}, codecRatio, nil},
+		{"near_square_sar_default_display", avc, nearSquare, buildMatroskaVideoSettings(1920, 800), nil, nearSquareRatios, nil},
+		{"near_square_sar_declared_display", avc, nearSquare, display(1920, 800, 1920, 800), nil, nearSquareRatios, nil},
 		{"default_display_differs_from_cropped_codec_raster", avc, buildAVCCRecordForTest(avcSPS(4096, 2160, 1, 0)), buildMatroskaVideoSettings(4096, 2160), nil, map[string]string{
 			"PixelAspectRatio": "1.000", "PixelAspectRatio_Original": "", "DisplayAspectRatio": "1.896", "DisplayAspectRatio_Original": "1.895",
 		}, nil},

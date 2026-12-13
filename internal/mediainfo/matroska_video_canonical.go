@@ -502,11 +502,11 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 		return geo
 	}
 
+	codecPAR := 1.0
 	var codecPARStr, codecDARStr string
 	// Like v23.04, AVC implies square pixels but HEVC needs an explicit VUI SAR.
 	hasCodec := sampledWidth > 0 && sampledHeight > 0 && (facts.sps.HasSAR || facts.sps.HEVCTier == "")
 	if hasCodec {
-		codecPAR := 1.0
 		if facts.sps.HasSAR && facts.sps.SARWidth > 0 && facts.sps.SARHeight > 0 {
 			codecPAR = float64(facts.sps.SARWidth) / float64(facts.sps.SARHeight)
 		} else if facts.vc1.PixelAspectRatio > 0 {
@@ -525,9 +525,10 @@ func resolveMatroskaVideoGeometry(facts matroskaVideoCanonicalFacts) matroskaRes
 		hasContainer = containerPARStr != "" && containerDARStr != ""
 	}
 
-	// Without a declared display size both ratios describe the same raster, so
-	// float32 and float64 rounding must not turn it into a container conflict.
-	if hasCodec && containerPARStr == codecPARStr && !facts.video.hasDisplayWidth && !facts.video.hasDisplayHeight && dispW == sampledWidth && dispH == sampledHeight {
+	// Without a declared display size and with square codec pixels both ratios
+	// describe the same raster, so float32 and float64 rounding must not turn it
+	// into a container conflict.
+	if hasCodec && codecPAR == 1 && containerPARStr == codecPARStr && !facts.video.hasDisplayWidth && !facts.video.hasDisplayHeight && dispW == sampledWidth && dispH == sampledHeight {
 		hasContainer = false
 	}
 

@@ -2018,15 +2018,6 @@ func parseCanonicalMatroskaTrackEntry(buf []byte, segmentDuration float64, durat
 			fields = setFieldValue(fields, "Chroma subsampling", "4:2:0")
 		}
 	}
-	// If container didn't specify DisplayWidth/DisplayHeight, prefer SPS visible dimensions.
-	// This matches official mediainfo behavior for streams with coded size (e.g. 1920x1088)
-	// and cropping to display (e.g. 1920x1080).
-	if videoInfo.displayWidth == 0 && spsInfo.Width > 0 {
-		videoInfo.displayWidth = spsInfo.Width
-	}
-	if videoInfo.displayHeight == 0 && spsInfo.Height > 0 {
-		videoInfo.displayHeight = spsInfo.Height
-	}
 	if spsInfo.HasColorRange {
 		if videoInfo.colorRange == "" {
 			videoInfo.colorRange = spsInfo.ColorRange

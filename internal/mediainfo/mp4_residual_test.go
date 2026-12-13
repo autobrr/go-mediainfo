@@ -458,7 +458,8 @@ func TestMP4CanonicalDisplayAspectRatioKeepsContainerValue(t *testing.T) {
 	seed := canonicalMP4VisualSampleSeed(
 		[]Field{{Name: "Display aspect ratio", Value: "4:3"}},
 		facts,
-		mp4VisualCanonicalFacts{sampleType: "avc1", width: 656, height: 480},
+		mp4VisualCanonicalFacts{sampleType: "avc1"},
+		resolveMP4VisualGeometry(mp4VisualGeometryInput{stsdWidth: 656, stsdHeight: 480}),
 	)
 	stream := Stream{Kind: StreamVideo, canonicalSeed: seed}
 	if got, _ := canonicalSeedValue(stream, "DisplayAspectRatio"); got != "1.367" {

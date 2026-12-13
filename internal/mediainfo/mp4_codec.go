@@ -115,21 +115,14 @@ type mp4ResolvedVisualGeometry struct {
 // mp4VisualCanonicalFacts carries raw codec configuration values from the MP4
 // sample-entry parser to its canonical seed builder.
 type mp4VisualCanonicalFacts struct {
-	sampleType    string
-	width         uint64
-	height        uint64
-	sampledWidth  uint64
-	sampledHeight uint64
-	hasAVC        bool
-	avc           avcConfigInfo
-	hasHEVC       bool
-	hevc          hevcConfigInfo
-	sps           h264SPSInfo
-	hasPasp       bool
-	paspH         uint32
-	paspV         uint32
-	encoder       encoderLibrary
-	x265Settings  string
+	sampleType   string
+	hasAVC       bool
+	avc          avcConfigInfo
+	hasHEVC      bool
+	hevc         hevcConfigInfo
+	sps          h264SPSInfo
+	encoder      encoderLibrary
+	x265Settings string
 }
 
 // parseStsdForSample parses the first supported stsd entry and returns its
@@ -259,10 +252,10 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 	width := binary.BigEndian.Uint16(entry[32:34])
 	height := binary.BigEndian.Uint16(entry[34:36])
 	paspH, paspV, hasPasp := parseMP4Pasp(entry, mp4VisualSampleEntryHeaderSize)
-	canonicalFacts := mp4VisualCanonicalFacts{
-		sampleType: sampleType,
-		width:      uint64(width),
-		height:     uint64(height),
+	canonicalFacts := mp4VisualCanonicalFacts{sampleType: sampleType}
+	geomInput := mp4VisualGeometryInput{
+		stsdWidth:  uint64(width),
+		stsdHeight: uint64(height),
 		hasPasp:    hasPasp,
 		paspH:      paspH,
 		paspV:      paspV,
@@ -286,7 +279,6 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 			spsInfo = parsedSPS
 			canonicalFacts.hasAVC = true
 			canonicalFacts.avc = avcInfo
-			canonicalFacts.sps = parsedSPS
 			fields = append(fields, avcFields...)
 			fields = append(fields, Field{Name: "Codec configuration box", Value: "avcC"})
 			if spsInfo.HasColorRange || spsInfo.HasColorDescription {
@@ -318,7 +310,6 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		hevcFields, spsInfo, hevcInfo, hevcSEI = parseMP4HEVCSampleEntryDetails(entry, uint64(width), uint64(height), structuredFacts)
 		canonicalFacts.hasHEVC = true
 		canonicalFacts.hevc = hevcInfo
-		canonicalFacts.sps = spsInfo
 		canonicalFacts.encoder = hevcEncoderLibrary(hevcSEI)
 		canonicalFacts.x265Settings = hevcSEI.x265Settings
 		fields = append(fields, hevcFields...)
@@ -330,24 +321,16 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		if ok && len(esds) > 4 {
 			if dsi := findESDSDecoderSpecificInfo(esds[4:]); len(dsi) > 0 {
 				if vol := parseMPEG4Visual(dsi); vol.Width > 0 && vol.Height > 0 {
-					canonicalFacts.sampledWidth = vol.Width
-					canonicalFacts.sampledHeight = vol.Height
+					geomInput.sampledWidth = vol.Width
+					geomInput.sampledHeight = vol.Height
 				}
 			}
 		}
 	} else if sampleType == "vp09" {
 		parseMP4VP9SampleEntry(entry, structuredFacts, &fields)
 	}
-	geomInput := mp4VisualGeometryInput{
-		stsdWidth:     uint64(width),
-		stsdHeight:    uint64(height),
-		sampledWidth:  canonicalFacts.sampledWidth,
-		sampledHeight: canonicalFacts.sampledHeight,
-		hasPasp:       hasPasp,
-		paspH:         paspH,
-		paspV:         paspV,
-		sps:           spsInfo,
-	}
+	canonicalFacts.sps = spsInfo
+	geomInput.sps = spsInfo
 	geo := resolveMP4VisualGeometry(geomInput)
 	fields = applyMP4VisualGeometryToFields(fields, geo)
 	applyMP4ContainerColor(entry, structuredFacts)
@@ -388,7 +371,7 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		Fields:            fields,
 		Width:             geo.width,
 		Height:            geo.height,
-		canonicalSeed:     canonicalMP4VisualSampleSeed(fields, structuredFacts, canonicalFacts),
+		canonicalSeed:     canonicalMP4VisualSampleSeed(fields, structuredFacts, canonicalFacts, geo),
 		visualGeometry:    geomInput,
 		hasVisualGeometry: true,
 	}
@@ -813,20 +796,10 @@ func parseAudioSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 
 // canonicalMP4VisualSampleSeed converts MP4 sample-entry and shared AVC/HEVC
 // configuration facts to direct canonical entries.
-func canonicalMP4VisualSampleSeed(fields []Field, structuredFacts *mp4StructuredFacts, facts mp4VisualCanonicalFacts) []fieldEntry {
+func canonicalMP4VisualSampleSeed(fields []Field, structuredFacts *mp4StructuredFacts, facts mp4VisualCanonicalFacts, geo mp4ResolvedVisualGeometry) []fieldEntry {
 	builder := newCanonicalStreamBuilder(StreamVideo)
 	appendMP4TextOnlyFields(builder, StreamVideo, fields)
 	builder.Fill("CodecID", facts.sampleType, "Codec ID", facts.sampleType)
-	geo := resolveMP4VisualGeometry(mp4VisualGeometryInput{
-		stsdWidth:     facts.width,
-		stsdHeight:    facts.height,
-		sampledWidth:  facts.sampledWidth,
-		sampledHeight: facts.sampledHeight,
-		hasPasp:       facts.hasPasp,
-		paspH:         facts.paspH,
-		paspV:         facts.paspV,
-		sps:           facts.sps,
-	})
 	applyMP4VisualGeometryToBuilder(builder, geo)
 	if ratio := structuredFacts.Get("DisplayAspectRatio"); ratio != "" {
 		display := findField(fields, "Display aspect ratio")

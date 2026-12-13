@@ -139,7 +139,18 @@ func buildJSONStreamFields(stream Stream, order int, typeOrder int, containerFor
 	case "AVI":
 		rawExtras = withAVIJSONExtraOrder(rawExtras)
 	}
+	rowRate := jsonFieldFloat(fields, "FrameRate")
 	fields = applyJSONExtras(fields, stream.JSON, rawExtras)
+	if rate := jsonFieldFloat(fields, "FrameRate"); rate != rowRate {
+		// Snapshot filtering can leave one unchanged component in the text row.
+		// Keep it if the merged fraction agrees with the edited rate at display precision.
+		num, den := jsonFieldFloat(fields, "FrameRate_Num"), jsonFieldFloat(fields, "FrameRate_Den")
+		if num <= 0 || den <= 0 || math.Abs(num/den-rate) >= 0.0005 {
+			fields = slices.DeleteFunc(fields, func(field jsonKV) bool {
+				return (field.Key == "FrameRate_Num" || field.Key == "FrameRate_Den") && stream.JSON[field.Key] == "" && stream.JSONRaw[field.Key] == ""
+			})
+		}
+	}
 	fields = normalizeContainerComputedJSON(stream.Kind, fields, containerFormat, stream.JSONPreserveDisplayAR)
 	if !stream.JSONSkipComputed {
 		fields = append(fields, buildJSONComputedFields(stream.Kind, fields, containerFormat, stream.JSONSkipFrameRateRatio, stream.mkvOmitDerivedFLACLayout)...)
@@ -488,9 +499,9 @@ func mapStreamFieldsToJSON(kind StreamKind, fields []Field, version reportTableV
 func buildJSONComputedFields(kind StreamKind, fields []jsonKV, containerFormat string, skipFrameRateRatio, omitDerivedFLACLayout bool) []jsonKV {
 	out := []jsonKV{}
 	format := jsonFieldValue(fields, "Format")
-	duration, _ := strconv.ParseFloat(jsonFieldValue(fields, "Duration"), 64)
-	frameRate, _ := strconv.ParseFloat(jsonFieldValue(fields, "FrameRate"), 64)
-	sampleRate, _ := strconv.ParseFloat(jsonFieldValue(fields, "SamplingRate"), 64)
+	duration := jsonFieldFloat(fields, "Duration")
+	frameRate := jsonFieldFloat(fields, "FrameRate")
+	sampleRate := jsonFieldFloat(fields, "SamplingRate")
 	channels := jsonFieldValue(fields, "Channels")
 
 	if kind == StreamVideo && duration > 0 && frameRate > 0 {

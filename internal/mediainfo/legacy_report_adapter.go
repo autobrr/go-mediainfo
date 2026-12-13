@@ -344,17 +344,15 @@ func stripUnchangedSnapshotMaps(stream *Stream, snapshot legacyStreamState, cont
 	}
 	// Edits through either public surface invalidate dependent values.
 	edited := func(row, key string) bool {
-		return findField(stream.Fields, row) != findField(snapshot.Fields, row) || stream.JSON[key] != snapshot.JSON[key]
-	}
-	geometryEdited := func(row, key string) bool {
-		return edited(row, key) || stream.JSONRaw[key] != snapshot.JSONRaw[key]
+		return findField(stream.Fields, row) != findField(snapshot.Fields, row) ||
+			stream.JSON[key] != snapshot.JSON[key] || stream.JSONRaw[key] != snapshot.JSONRaw[key]
 	}
 	rateEdited := edited("Frame rate", "FrameRate")
 	derivedStale := map[string]bool{
 		"FrameRate_Num": rateEdited, "FrameRate_Den": rateEdited,
 		"FrameCount": rateEdited || edited("Duration", "Duration"),
-		"PixelAspectRatio": stream.Kind == StreamVideo && (geometryEdited("Display aspect ratio", "DisplayAspectRatio") ||
-			geometryEdited("Width", "Width") || geometryEdited("Height", "Height")),
+		"PixelAspectRatio": stream.Kind == StreamVideo && (edited("Display aspect ratio", "DisplayAspectRatio") ||
+			edited("Width", "Width") || edited("Height", "Height")),
 	}
 	if derivedStale["PixelAspectRatio"] && findField(stream.Fields, parRow) == findField(snapshot.Fields, parRow) {
 		stream.Fields = slices.DeleteFunc(stream.Fields, func(field Field) bool { return field.Name == parRow })
