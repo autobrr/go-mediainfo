@@ -172,7 +172,7 @@ func ParseMP4(r io.ReaderAt, size int64) (MP4Info, bool) {
 				if len(info.General) > 0 {
 					moovInfo.General = append(info.General, moovInfo.General...)
 				}
-				moovInfo.collectAVCFragmentSamples(r, size)
+				moovInfo.collectFragmentSamples(r, size)
 				return moovInfo, true
 			}
 		}

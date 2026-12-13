@@ -230,6 +230,9 @@ type matroskaVideoProbe struct {
 	mpeg4Visual   mpeg4VisualInfo
 	mpeg4Data     []byte
 	mpeg4Seen     bool
+	vp8Width      uint64
+	vp8Height     uint64
+	vp8Seen       bool
 	vp9           vp9FrameInfo
 	vp9Seen       bool
 	av1           av1SequenceInfo
@@ -1146,6 +1149,8 @@ func videoProbeNeedsSample(probe *matroskaVideoProbe) bool {
 		// occur later. Keep the bounded packet scan active so BVOP reflects parsed
 		// frame types rather than the first packet alone.
 		return true
+	case "VP8":
+		return !probe.vp8Seen
 	case "VP9":
 		return !probe.vp9Seen
 	case "AV1":
@@ -2264,8 +2269,16 @@ func applyMatroskaVideoProbes(info *MatroskaInfo, probes map[uint64]*matroskaVid
 		if probe.codec == "MPEG-4 Visual" && probe.mpeg4Seen {
 			applyMatroskaMPEG4VisualProbe(stream, probe.mpeg4Visual)
 		}
+		if probe.codec == "VP8" && probe.vp8Seen {
+			replaceCanonicalSeedFill(stream, "Sampled_Width", strconv.FormatUint(probe.vp8Width, 10), "", "")
+			replaceCanonicalSeedFill(stream, "Sampled_Height", strconv.FormatUint(probe.vp8Height, 10), "", "")
+		}
 		if probe.codec == "VP9" && probe.vp9Seen {
 			replaceCanonicalSeedFill(stream, "Format_Profile", strconv.Itoa(probe.vp9.profile), "Format profile", strconv.Itoa(probe.vp9.profile))
+			if probe.vp9.width > 0 && probe.vp9.height > 0 {
+				replaceCanonicalSeedFill(stream, "Sampled_Width", strconv.Itoa(probe.vp9.width), "", "")
+				replaceCanonicalSeedFill(stream, "Sampled_Height", strconv.Itoa(probe.vp9.height), "", "")
+			}
 			if probe.vp9.colorSpace != "" {
 				replaceCanonicalSeedFill(stream, "ColorSpace", probe.vp9.colorSpace, "Color space", probe.vp9.colorSpace)
 			}
@@ -3328,6 +3341,11 @@ func probeMatroskaVideo(probes map[uint64]*matroskaVideoProbe, track uint64, pay
 			}
 		}
 	}
+	if probe.codec == "VP8" {
+		if w, h, ok := parseVP8KeyFrameDimensions(payload); ok {
+			probe.vp8Width, probe.vp8Height, probe.vp8Seen = w, h, true
+		}
+	}
 	if probe.codec == "VP9" {
 		if info, ok := parseVP9FrameHeader(payload); ok {
 			probe.vp9 = info
@@ -3395,6 +3413,23 @@ func applyMatroskaProbedColor(stream *Stream, descriptionPresent bool, colorRang
 		}
 		replaceCanonicalSeedFill(stream, fact.source, sourceValue, "", "")
 	}
+}
+
+// parseVP8KeyFrameDimensions extracts coded frame dimensions from a VP8
+// uncompressed keyframe header (RFC 6386 Section 9.1).
+func parseVP8KeyFrameDimensions(payload []byte) (uint64, uint64, bool) {
+	if len(payload) < 10 || payload[0]&1 != 0 {
+		return 0, 0, false
+	}
+	if payload[3] != 0x9D || payload[4] != 0x01 || payload[5] != 0x2A {
+		return 0, 0, false
+	}
+	w := uint64(binary.LittleEndian.Uint16(payload[6:8]) & 0x3FFF)
+	h := uint64(binary.LittleEndian.Uint16(payload[8:10]) & 0x3FFF)
+	if w == 0 || h == 0 {
+		return 0, 0, false
+	}
+	return w, h, true
 }
 
 type vp9BitReader struct {

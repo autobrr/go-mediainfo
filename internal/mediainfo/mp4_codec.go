@@ -85,13 +85,15 @@ type sampleEntryResult struct {
 }
 
 type mp4VisualGeometryInput struct {
-	stsdWidth  uint64
-	stsdHeight uint64
-	hasPasp    bool
-	paspH      uint32
-	paspV      uint32
-	sps        h264SPSInfo
-	tkhd       tkhdInfo
+	stsdWidth     uint64
+	stsdHeight    uint64
+	sampledWidth  uint64
+	sampledHeight uint64
+	hasPasp       bool
+	paspH         uint32
+	paspV         uint32
+	sps           h264SPSInfo
+	tkhd          tkhdInfo
 }
 
 type mp4ResolvedVisualGeometry struct {
@@ -113,19 +115,21 @@ type mp4ResolvedVisualGeometry struct {
 // mp4VisualCanonicalFacts carries raw codec configuration values from the MP4
 // sample-entry parser to its canonical seed builder.
 type mp4VisualCanonicalFacts struct {
-	sampleType   string
-	width        uint64
-	height       uint64
-	hasAVC       bool
-	avc          avcConfigInfo
-	hasHEVC      bool
-	hevc         hevcConfigInfo
-	sps          h264SPSInfo
-	hasPasp      bool
-	paspH        uint32
-	paspV        uint32
-	encoder      encoderLibrary
-	x265Settings string
+	sampleType    string
+	width         uint64
+	height        uint64
+	sampledWidth  uint64
+	sampledHeight uint64
+	hasAVC        bool
+	avc           avcConfigInfo
+	hasHEVC       bool
+	hevc          hevcConfigInfo
+	sps           h264SPSInfo
+	hasPasp       bool
+	paspH         uint32
+	paspV         uint32
+	encoder       encoderLibrary
+	x265Settings  string
 }
 
 // parseStsdForSample parses the first supported stsd entry and returns its
@@ -318,16 +322,31 @@ func parseVisualSampleEntry(entry []byte, sampleType string) sampleEntryResult {
 		canonicalFacts.encoder = hevcEncoderLibrary(hevcSEI)
 		canonicalFacts.x265Settings = hevcSEI.x265Settings
 		fields = append(fields, hevcFields...)
+	} else if sampleType == "mp4v" {
+		esds, ok := findMP4ChildBox(entry, mp4VisualSampleEntryHeaderSize, "esds")
+		if !ok {
+			esds, ok = findMP4BoxByName(entry, "esds")
+		}
+		if ok && len(esds) > 4 {
+			if dsi := findESDSDecoderSpecificInfo(esds[4:]); len(dsi) > 0 {
+				if vol := parseMPEG4Visual(dsi); vol.Width > 0 && vol.Height > 0 {
+					canonicalFacts.sampledWidth = vol.Width
+					canonicalFacts.sampledHeight = vol.Height
+				}
+			}
+		}
 	} else if sampleType == "vp09" {
 		parseMP4VP9SampleEntry(entry, structuredFacts, &fields)
 	}
 	geomInput := mp4VisualGeometryInput{
-		stsdWidth:  uint64(width),
-		stsdHeight: uint64(height),
-		hasPasp:    hasPasp,
-		paspH:      paspH,
-		paspV:      paspV,
-		sps:        spsInfo,
+		stsdWidth:     uint64(width),
+		stsdHeight:    uint64(height),
+		sampledWidth:  canonicalFacts.sampledWidth,
+		sampledHeight: canonicalFacts.sampledHeight,
+		hasPasp:       hasPasp,
+		paspH:         paspH,
+		paspV:         paspV,
+		sps:           spsInfo,
 	}
 	geo := resolveMP4VisualGeometry(geomInput)
 	fields = applyMP4VisualGeometryToFields(fields, geo)
@@ -799,12 +818,14 @@ func canonicalMP4VisualSampleSeed(fields []Field, structuredFacts *mp4Structured
 	appendMP4TextOnlyFields(builder, StreamVideo, fields)
 	builder.Fill("CodecID", facts.sampleType, "Codec ID", facts.sampleType)
 	geo := resolveMP4VisualGeometry(mp4VisualGeometryInput{
-		stsdWidth:  facts.width,
-		stsdHeight: facts.height,
-		hasPasp:    facts.hasPasp,
-		paspH:      facts.paspH,
-		paspV:      facts.paspV,
-		sps:        facts.sps,
+		stsdWidth:     facts.width,
+		stsdHeight:    facts.height,
+		sampledWidth:  facts.sampledWidth,
+		sampledHeight: facts.sampledHeight,
+		hasPasp:       facts.hasPasp,
+		paspH:         facts.paspH,
+		paspV:         facts.paspV,
+		sps:           facts.sps,
 	})
 	applyMP4VisualGeometryToBuilder(builder, geo)
 	if ratio := structuredFacts.Get("DisplayAspectRatio"); ratio != "" {
@@ -1120,19 +1141,45 @@ func mapAACProfile(objType int) string {
 }
 
 func findESDSDecoderSpecificInfo(buf []byte) []byte {
-	for i := range buf {
-		if buf[i] != 0x05 {
-			continue
+	for pos := 0; pos < len(buf); {
+		tag := buf[pos]
+		length, n := readMP4DescriptorLength(buf[pos+1:])
+		start := pos + 1 + n
+		if n == 0 || length > len(buf)-start {
+			return nil
 		}
-		length, n := readMP4DescriptorLength(buf[i+1:])
-		if n == 0 {
-			continue
+		body := buf[start : start+length]
+		switch tag {
+		case 0x05:
+			return body
+		case 0x03:
+			if len(body) >= 3 {
+				flags := body[2]
+				off := 3
+				if flags&0x80 != 0 {
+					off += 2
+				}
+				if flags&0x40 != 0 {
+					if off >= len(body) {
+						return nil
+					}
+					off += 1 + int(body[off])
+				}
+				if flags&0x20 != 0 {
+					off += 2
+				}
+				if off <= len(body) {
+					buf, pos = body[off:], 0
+					continue
+				}
+			}
+		case 0x04:
+			if len(body) > 13 {
+				buf, pos = body[13:], 0
+				continue
+			}
 		}
-		start := i + 1 + n
-		if start+length > len(buf) {
-			continue
-		}
-		return buf[start : start+length]
+		pos = start + length
 	}
 	return nil
 }
@@ -1272,9 +1319,13 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 	}
 	if codecW > 0 {
 		geo.sampledWidth = codecW
+	} else if in.sampledWidth > 0 {
+		geo.sampledWidth = in.sampledWidth
 	}
 	if codecH > 0 {
 		geo.sampledHeight = codecH
+	} else if in.sampledHeight > 0 {
+		geo.sampledHeight = in.sampledHeight
 	}
 	if codedW > 0 && codecW > 0 && codedW != codecW {
 		geo.storedWidth = codedW
@@ -1346,7 +1397,7 @@ func resolveMP4VisualGeometry(in mp4VisualGeometryInput) mp4ResolvedVisualGeomet
 				geo.darOriginal = codecDARStr
 			}
 		}
-	case hasCodecAR:
+	case hasCodecAR && in.sps.HasSAR:
 		geo.par = codecPARStr
 		geo.dar = codecDARStr
 	default:

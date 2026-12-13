@@ -437,11 +437,7 @@ func parseMatroskaWithOptions(r io.ReaderAt, size int64, opts AnalyzeOptions, pu
 						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 64}
 						continue
 					}
-					if format == "VP9" {
-						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 8}
-						continue
-					}
-					if format == "AV1" {
+					if format == "VP8" || format == "VP9" || format == "AV1" {
 						videoProbes[id] = &matroskaVideoProbe{codec: format, targetPackets: 8, headerStrip: stream.mkvHeaderStripBytes}
 					}
 				case StreamGeneral, StreamText, StreamImage, StreamMenu:

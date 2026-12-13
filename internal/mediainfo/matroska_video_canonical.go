@@ -471,10 +471,12 @@ func matroskaContainerDisplayRatio(info matroskaVideoInfo) (float32, uint64, uin
 		return 0, 0, 0, false
 	}
 	dar := float32(dispW) / float32(dispH)
-	if dar >= 1.777 && dar <= 1.778 {
-		dar = 16.0 / 9.0
-	} else if dar >= 1.333 && dar <= 1.334 {
-		dar = 4.0 / 3.0
+	if info.hasDisplayWidth || info.hasDisplayHeight {
+		if dar > 1.777 && dar < 1.7785 {
+			dar = 16.0 / 9.0
+		} else if dar >= 1.333 && dar <= 1.334 {
+			dar = 4.0 / 3.0
+		}
 	}
 	return dar, dispW, dispH, true
 }

@@ -795,6 +795,12 @@ func analyzeFileWithOptions(ctx context.Context, path string, opts AnalyzeOption
 						builder.Fill("Format_Settings_GOP", value, "Format settings, GOP", value)
 					}
 				}
+				if track.Kind == StreamVideo && track.Format == "VP9" {
+					if w, h, ok := probeMP4VP9Dimensions(file, track); ok {
+						builder.Structured("Sampled_Width", strconv.FormatUint(w, 10))
+						builder.Structured("Sampled_Height", strconv.FormatUint(h, 10))
+					}
+				}
 				if track.Kind == StreamAudio && (track.sampleEntryType == "Opus" || track.sampleEntryType == "opus") {
 					builder.Fill("Duration_FirstFrame", "0.001", "Duration_FirstFrame/String", "1ms")
 				}

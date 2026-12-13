@@ -592,6 +592,7 @@ func FuzzMP4VisualGeometry(f *testing.F) {
 		hevc := parseHEVCSPS(data)
 		_ = parseVisualSampleEntry(data, "avc1")
 		_ = parseVisualSampleEntry(data, "hvc1")
+		_ = parseVisualSampleEntry(data, "mp4v")
 		_ = resolveMP4VisualGeometry(mp4VisualGeometryInput{
 			stsdWidth:  uint64(len(data)),
 			stsdHeight: 480,
@@ -639,6 +640,18 @@ func FuzzMatroskaAV1Probe(f *testing.F) {
 		probeMatroskaVideo(map[uint64]*matroskaVideoProbe{1: probe}, 1, fuzzLimit(data))
 		if probe.av1Sampled && (!probe.av1FrameSeen || probe.av1.maxWidth == 0 || probe.av1.maxHeight == 0) {
 			t.Fatalf("sampled size without frame evidence: %+v", probe)
+		}
+	})
+}
+
+func FuzzParseVP8KeyFrameDimensions(f *testing.F) {
+	f.Add([]byte{0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x00, 0x05, 0xD0, 0x02})
+	f.Add([]byte{0x01, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x00, 0x05, 0xD0, 0x02})
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		w, h, ok := parseVP8KeyFrameDimensions(fuzzLimit(data))
+		if ok && (w == 0 || h == 0) {
+			t.Fatalf("accepted zero dimensions %dx%d", w, h)
 		}
 	})
 }

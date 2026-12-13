@@ -54,7 +54,7 @@ type aviStream struct {
 	height          uint32
 	sampledWidth    uint64
 	sampledHeight   uint64
-	bitCount        uint16
+	dibFrameSize    uint64
 	audioTag        uint16
 	audioChans      uint16
 	audioRate       uint32
@@ -334,7 +334,28 @@ func ParseAVIWithOptions(file io.ReadSeeker, size int64, opts AnalyzeOptions) (C
 	}
 
 	for _, st := range streams {
-		if !isAVIMPEG4Visual(st) || len(st.videoData) == 0 {
+		if len(st.videoData) == 0 {
+			continue
+		}
+		if !isAVIMPEG4Visual(st) {
+			switch mapAVICompression(st) {
+			case "AVC":
+				scanAnnexBNALs(st.videoData, func(nal []byte) bool {
+					if len(nal) > 0 && nal[0]&0x80 == 0 && nal[0]&0x1F == 7 {
+						if sps := parseH264SPS(nal); sps.Width > 0 && sps.Height > 0 {
+							st.sampledWidth = sps.Width
+							st.sampledHeight = sps.Height
+							return false
+						}
+					}
+					return true
+				})
+			case "Motion JPEG":
+				if info, ok := parseJPEGInfo(st.videoData); ok && info.Width > 0 && info.Height > 0 {
+					st.sampledWidth = uint64(info.Width)
+					st.sampledHeight = uint64(info.Height)
+				}
+			}
 			continue
 		}
 		info := parseMPEG4Visual(st.videoData)
@@ -966,9 +987,13 @@ func parseAVIStrf(payload []byte, stream *aviStream) {
 		}
 		stream.width = binary.LittleEndian.Uint32(payload[4:8])
 		stream.height = binary.LittleEndian.Uint32(payload[8:12])
-		stream.bitCount = binary.LittleEndian.Uint16(payload[14:16])
 		compression := binary.LittleEndian.Uint32(payload[16:20])
 		stream.compression = strings.ToUpper(fourCC(compression))
+		stream.dibFrameSize = 0
+		headerSize := binary.LittleEndian.Uint32(payload[:4])
+		if compression == 0 && headerSize >= 40 && uint64(headerSize) <= uint64(len(payload)) && binary.LittleEndian.Uint16(payload[12:14]) == 1 {
+			stream.dibFrameSize = aviDIBFrameSize(stream.width, stream.height, binary.LittleEndian.Uint16(payload[14:16]))
+		}
 		return
 	}
 	if stream.kind == StreamAudio {
@@ -1082,11 +1107,20 @@ func parseAVIMovi(file io.ReadSeeker, start, end int64, streams []*aviStream, ma
 				}
 				if stream.kind == StreamVideo && chunkSize > 0 {
 					needVOP := stream.vopScanned < aviMaxVOPScan
-					needVisual := isAVIMPEG4Visual(stream) && len(stream.videoData) < perTrackVisualScan
+					visualLimit := aviVideoProbeLimit(stream, perTrackVisualScan)
+					if visualLimit == 0 && stream.dibFrameSize > 0 {
+						// One frame of another size disproves the declared raster for the whole stream.
+						if uint64(chunkSize) == stream.dibFrameSize {
+							stream.sampledWidth, stream.sampledHeight = uint64(stream.width), uint64(stream.height)
+						} else {
+							stream.dibFrameSize, stream.sampledWidth, stream.sampledHeight = 0, 0, 0
+						}
+					}
+					needVisual := visualLimit > 0 && len(stream.videoData) < visualLimit
 					if needVOP || needVisual {
 						remainingVisual := 0
 						if needVisual {
-							remainingVisual = perTrackVisualScan - len(stream.videoData)
+							remainingVisual = visualLimit - len(stream.videoData)
 						}
 						remainingChunk := chunkSize
 						readPos := dataStart
@@ -1433,6 +1467,35 @@ func isAVIMPEG4VisualFourCC(code string) bool {
 func isAVIMPEG4Visual(stream *aviStream) bool {
 	return stream != nil && stream.kind == StreamVideo &&
 		(isAVIMPEG4VisualFourCC(stream.handler) || isAVIMPEG4VisualFourCC(stream.compression))
+}
+
+// aviDIBFrameSize returns the byte size of a bottom-up BI_RGB frame, whose rows
+// are padded to four bytes, or zero when the header does not describe one.
+func aviDIBFrameSize(width, height uint32, bits uint16) uint64 {
+	if width > math.MaxInt32 || height > math.MaxInt32 {
+		return 0
+	}
+	switch bits {
+	case 1, 4, 8, 16, 24, 32:
+		return (uint64(width)*uint64(bits) + 31) / 32 * 4 * uint64(height)
+	default:
+		return 0
+	}
+}
+
+func aviVideoProbeLimit(stream *aviStream, mpeg4Limit int) int {
+	if stream == nil || stream.kind != StreamVideo {
+		return 0
+	}
+	if isAVIMPEG4Visual(stream) {
+		return mpeg4Limit
+	}
+	switch mapAVICompression(stream) {
+	case "AVC", "Motion JPEG":
+		return 64 << 10
+	default:
+		return 0
+	}
 }
 
 func mapAVICompression(stream *aviStream) string {

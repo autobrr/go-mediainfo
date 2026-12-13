@@ -768,6 +768,36 @@ func TestMatroskaVideoGeometryCanonicalMergeIssue84(t *testing.T) {
 		if got, _ := canonicalSeedValue(sSnap, "PixelAspectRatio"); got != "1.185" {
 			t.Errorf("snapped 853x480 PAR = %q, want 1.185", got)
 		}
+
+		// C610837: absent DisplayWidth/DisplayHeight must not snap 2538/1428 = 1.777311 to 16:9.
+		sAbsentDisp := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "VP9", codecID: "V_VP9",
+			video: matroskaVideoInfo{pixelWidth: 2538, pixelHeight: 1428},
+		})}
+		if got, _ := canonicalSeedValue(sAbsentDisp, "DisplayAspectRatio"); got != "1.777" {
+			t.Errorf("C610837 absent display DAR = %q, want 1.777", got)
+		}
+		// Declared DisplayWidth/DisplayHeight at 2538x1428 snaps to 16/9, while exact 1.7770 does not.
+		sDeclared2538 := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "VP9", codecID: "V_VP9",
+			video: matroskaVideoInfo{
+				pixelWidth: 2538, pixelHeight: 1428,
+				displayWidth: 2538, displayHeight: 1428, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+		})}
+		if got, _ := canonicalSeedValue(sDeclared2538, "DisplayAspectRatio"); got != "1.778" {
+			t.Errorf("declared 2538x1428 DAR = %q, want 1.778", got)
+		}
+		sExact1777 := Stream{Kind: StreamVideo, canonicalSeed: matroskaAVCCanonicalSeed(matroskaVideoCanonicalFacts{
+			format: "VP9", codecID: "V_VP9",
+			video: matroskaVideoInfo{
+				pixelWidth: 1280, pixelHeight: 720,
+				displayWidth: 1777, displayHeight: 1000, hasDisplayWidth: true, hasDisplayHeight: true,
+			},
+		})}
+		if got, _ := canonicalSeedValue(sExact1777, "DisplayAspectRatio"); got != "1.777" {
+			t.Errorf("declared 1777x1000 DAR = %q, want 1.777", got)
+		}
 	})
 }
 
@@ -1010,6 +1040,7 @@ type mp4GeometryTrackSpec struct {
 	codecData  []byte
 	paspBoxes  [][2]uint32 // each entry emits a pasp box (truncated if [0]==0xFFFFFFFF && [1]==0xFFFFFFFF)
 	elst       []mp4EditEntry
+	sampleData []byte
 }
 
 func identityMP4Matrix() [9]int32 {
@@ -1021,13 +1052,25 @@ func buildMP4GeometryFileForTest(t *testing.T, tracks []mp4GeometryTrackSpec) st
 	var buf bytes.Buffer
 	writeMP4Box(&buf, "ftyp", []byte("isom\x00\x00\x02\x00isommp41"))
 
+	var mdat bytes.Buffer
+	sampleOffsets := make([]uint32, len(tracks))
+	for i, tr := range tracks {
+		if len(tr.sampleData) > 0 {
+			sampleOffsets[i] = uint32(buf.Len() + 8 + mdat.Len())
+			mdat.Write(tr.sampleData)
+		}
+	}
+	if mdat.Len() > 0 {
+		writeMP4Box(&buf, "mdat", mdat.Bytes())
+	}
+
 	var moov bytes.Buffer
 	mvhd := make([]byte, 100)
 	binary.BigEndian.PutUint32(mvhd[12:16], 1000) // timescale
 	binary.BigEndian.PutUint32(mvhd[16:20], 1000) // duration
 	writeMP4Box(&moov, "mvhd", mvhd)
 
-	for _, tr := range tracks {
+	for i, tr := range tracks {
 		var tkhdBuf bytes.Buffer
 		if !tr.omitTkhd {
 			var tkhd []byte
@@ -1101,10 +1144,27 @@ func buildMP4GeometryFileForTest(t *testing.T, tracks []mp4GeometryTrackSpec) st
 		binary.BigEndian.PutUint32(stts[8:12], 25)
 		binary.BigEndian.PutUint32(stts[12:16], 40)
 		writeMP4Box(&stbl, "stts", stts)
-		stsz := make([]byte, 12)
-		binary.BigEndian.PutUint32(stsz[4:8], 100)
-		binary.BigEndian.PutUint32(stsz[8:12], 25)
-		writeMP4Box(&stbl, "stsz", stsz)
+		if len(tr.sampleData) > 0 {
+			stsc := make([]byte, 20)
+			binary.BigEndian.PutUint32(stsc[4:8], 1)
+			binary.BigEndian.PutUint32(stsc[8:12], 1)
+			binary.BigEndian.PutUint32(stsc[12:16], 1)
+			binary.BigEndian.PutUint32(stsc[16:20], 1)
+			writeMP4Box(&stbl, "stsc", stsc)
+			stsz := make([]byte, 16)
+			binary.BigEndian.PutUint32(stsz[8:12], 1)
+			binary.BigEndian.PutUint32(stsz[12:16], uint32(len(tr.sampleData)))
+			writeMP4Box(&stbl, "stsz", stsz)
+			stco := make([]byte, 12)
+			binary.BigEndian.PutUint32(stco[4:8], 1)
+			binary.BigEndian.PutUint32(stco[8:12], sampleOffsets[i])
+			writeMP4Box(&stbl, "stco", stco)
+		} else {
+			stsz := make([]byte, 12)
+			binary.BigEndian.PutUint32(stsz[4:8], 100)
+			binary.BigEndian.PutUint32(stsz[8:12], 25)
+			writeMP4Box(&stbl, "stsz", stsz)
+		}
 		writeMP4Box(&minf, "stbl", stbl.Bytes())
 		writeMP4Box(&mdia, "minf", minf.Bytes())
 
@@ -1610,14 +1670,17 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 		}
 		v := report.Streams[0]
 		for k, want := range map[string]string{
-			"Width":           "864",
-			"Width_Original":  "854",
-			"Height":          "470",
-			"Height_Original": "480",
-			"Stored_Width":    "864",
-			"Stored_Height":   "",
-			"Sampled_Width":   "854",
-			"Sampled_Height":  "480",
+			"Width":                       "864",
+			"Width_Original":              "854",
+			"Height":                      "470",
+			"Height_Original":             "480",
+			"Stored_Width":                "864",
+			"Stored_Height":               "",
+			"Sampled_Width":               "854",
+			"Sampled_Height":              "480",
+			"PixelAspectRatio":            "1.000",
+			"DisplayAspectRatio":          "1.838",
+			"DisplayAspectRatio_Original": "",
 		} {
 			if got := v.JSON[k]; got != want {
 				t.Errorf("C608279 %s = %q, want %q", k, got, want)
@@ -1629,6 +1692,8 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 			padRight("Original width", textLabelWidth)+": 854 pixels\n",
 			padRight("Height", textLabelWidth)+": 470 pixels\n",
 			padRight("Original height", textLabelWidth)+": 480 pixels\n",
+			padRight("Pixel aspect ratio", textLabelWidth)+": 1.000\n",
+			padRight("Display aspect ratio", textLabelWidth)+": 1.85:1\n",
 		)
 		raw := normalizeText(RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"}))
 		assertRowOrder(t, raw,
@@ -1649,7 +1714,7 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 	})
 
 	t.Run("C608715_height_only_conflict_without_codec_crop_omits_stored", func(t *testing.T) {
-		sps := buildH264SPSForGeometryTest(1280, 720, true, 0, 0, 0, 0, 0, 0, 0)
+		sps := buildH264SPSForGeometryTest(1280, 720, true, 0, 0, 0, 0, 1, 0, 0) // explicit VUI SAR 1:1
 		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
 			id: 1, matrix: identityMP4Matrix(), tkhdW: 1280 << 16, tkhdH: 736 << 16,
 			sampleType: "avc1", stsdW: 1280, stsdH: 736, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
@@ -1660,18 +1725,36 @@ func TestMP4ContainerVsCodecDimensionsIssue87(t *testing.T) {
 		}
 		v := report.Streams[0]
 		for k, want := range map[string]string{
-			"Width":           "1280",
-			"Width_Original":  "",
-			"Height":          "736",
-			"Height_Original": "720",
-			"Stored_Width":    "",
-			"Stored_Height":   "",
-			"Sampled_Width":   "1280",
-			"Sampled_Height":  "720",
+			"Width":              "1280",
+			"Width_Original":     "",
+			"Height":             "736",
+			"Height_Original":    "720",
+			"Stored_Width":       "",
+			"Stored_Height":      "",
+			"Sampled_Width":      "1280",
+			"Sampled_Height":     "720",
+			"PixelAspectRatio":   "1.000",
+			"DisplayAspectRatio": "1.778",
 		} {
 			if got := v.JSON[k]; got != want {
 				t.Errorf("C608715 %s = %q, want %q", k, got, want)
 			}
+		}
+	})
+
+	t.Run("C608321_explicit_vui_sar_wins_over_matching_tkhd_stsd", func(t *testing.T) {
+		sps := buildH264SPSForGeometryTest(864, 480, true, 0, 5, 0, 0, 255, 1280, 1281)
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{{
+			id: 1, matrix: identityMP4Matrix(), tkhdW: 864 << 16, tkhdH: 470 << 16,
+			sampleType: "avc1", stsdW: 864, stsdH: 470, codecBox: "avcC", codecData: buildAVCCRecordForTest(sps),
+		}})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := report.Streams[0]
+		if v.JSON["PixelAspectRatio"] != "0.999" || v.JSON["DisplayAspectRatio"] != "1.778" {
+			t.Fatalf("C608321 PAR/DAR = %s/%s, want 0.999/1.778", v.JSON["PixelAspectRatio"], v.JSON["DisplayAspectRatio"])
 		}
 	})
 
@@ -2125,6 +2208,203 @@ func TestPR286CodeRabbitRegressions(t *testing.T) {
 		}
 		if got := friendlyReportValue(StreamVideo, "DisplayAspectRatio", "16:9", map[string]string{"DisplayAspectRatio": "1.333"}, 0, reportTables23); got != "4:3" {
 			t.Fatalf("valid numeric DAR override did not take precedence: %q", got)
+		}
+	})
+}
+
+func TestStreamParsedSampledDimensionsRestoreIssue88(t *testing.T) {
+	vp8KeyFrame := func(w, h uint16) []byte {
+		buf := make([]byte, 10)
+		buf[3], buf[4], buf[5] = 0x9D, 0x01, 0x2A
+		binary.LittleEndian.PutUint16(buf[6:8], w&0x3FFF)
+		binary.LittleEndian.PutUint16(buf[8:10], h&0x3FFF)
+		return buf
+	}
+
+	t.Run("matroska_vp8_and_vp9_use_bitstream_dimensions_and_reject_invalid", func(t *testing.T) {
+		// Container declares 640x480 while bitstream headers carry 320x240 to prove stream origin.
+		vp8Stream := analyzeMatroskaGeometryBlock(t, "V_VP8", nil, buildMatroskaVideoSettings(640, 480), vp8KeyFrame(320, 240))
+		if vp8Stream.JSON["Width"] != "640" || vp8Stream.JSON["Sampled_Width"] != "320" || vp8Stream.JSON["Sampled_Height"] != "240" {
+			t.Fatalf("VP8 stream = W:%s SW:%s SH:%s, want 640/320/240", vp8Stream.JSON["Width"], vp8Stream.JSON["Sampled_Width"], vp8Stream.JSON["Sampled_Height"])
+		}
+		vp8Inter := vp8KeyFrame(320, 240)
+		vp8Inter[0] = 1 // interframe
+		if bad := analyzeMatroskaGeometryBlock(t, "V_VP8", nil, buildMatroskaVideoSettings(640, 480), vp8Inter); bad.JSON["Sampled_Width"] != "" || bad.JSON["Sampled_Height"] != "" {
+			t.Fatalf("VP8 interframe emitted Sampled %sx%s", bad.JSON["Sampled_Width"], bad.JSON["Sampled_Height"])
+		}
+
+		vp9Key := buildVP9KeyFrameWithSize(0, 0, 2, 0, 0, 320, 240, 320, 240)
+		vp9Stream := analyzeMatroskaGeometryBlock(t, "V_VP9", nil, buildMatroskaVideoSettings(640, 480), vp9Key)
+		if vp9Stream.JSON["Width"] != "640" || vp9Stream.JSON["Sampled_Width"] != "320" || vp9Stream.JSON["Sampled_Height"] != "240" {
+			t.Fatalf("VP9 stream = W:%s SW:%s SH:%s, want 640/320/240", vp9Stream.JSON["Width"], vp9Stream.JSON["Sampled_Width"], vp9Stream.JSON["Sampled_Height"])
+		}
+		vp9Inter := append([]byte(nil), vp9Key...)
+		vp9Inter[0] |= 1 << 2
+		if bad := analyzeMatroskaGeometryBlock(t, "V_VP9", nil, buildMatroskaVideoSettings(640, 480), vp9Inter); bad.JSON["Sampled_Width"] != "" || bad.JSON["Sampled_Height"] != "" {
+			t.Fatalf("VP9 interframe emitted Sampled %sx%s", bad.JSON["Sampled_Width"], bad.JSON["Sampled_Height"])
+		}
+	})
+
+	t.Run("mp4_mp4v_vol_and_vp09_keyframe_emit_sampled_in_json_and_xml", func(t *testing.T) {
+		// Minimal MPEG-4 Visual VOL (640x360) wrapped in an esds DecoderSpecificInfo (tag 0x05).
+		volBody := make([]byte, 16)
+		pos := 0
+		writeBits(volBody, &pos, 0, 1)    // random_accessible_vol
+		writeBits(volBody, &pos, 1, 8)    // video_object_type_indication
+		writeBits(volBody, &pos, 0, 1)    // is_object_layer_identifier
+		writeBits(volBody, &pos, 1, 4)    // aspect_ratio_info (1:1)
+		writeBits(volBody, &pos, 0, 1)    // vol_control_parameters
+		writeBits(volBody, &pos, 0, 2)    // shape = rectangular
+		writeBits(volBody, &pos, 1, 1)    // marker
+		writeBits(volBody, &pos, 30, 16)  // vop_time_increment_resolution
+		writeBits(volBody, &pos, 1, 1)    // marker
+		writeBits(volBody, &pos, 0, 1)    // fixed_vop_rate
+		writeBits(volBody, &pos, 1, 1)    // marker
+		writeBits(volBody, &pos, 640, 13) // width
+		writeBits(volBody, &pos, 1, 1)    // marker
+		writeBits(volBody, &pos, 360, 13) // height
+		writeBits(volBody, &pos, 1, 1)    // marker
+		dsi := append([]byte{0x00, 0x00, 0x01, 0x20}, volBody[:(pos+7)/8]...)
+		esds := append([]byte{0, 0, 0, 0, 0x05, byte(len(dsi))}, dsi...)
+		// Valid nested ES_Descriptor (ES_ID=5, flags=0) -> DecoderConfigDescriptor -> DecoderSpecificInfo.
+		// Includes 0x05 0x00 in both ES_ID+flags and DecoderConfigDescriptor bitrates so byte-scanning fails.
+		dcdBody := append([]byte{0x20, 0x11, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00}, esds[4:]...)
+		dcdDesc := append([]byte{0x04, byte(len(dcdBody))}, dcdBody...)
+		esBody := append([]byte{0x00, 0x05, 0x00}, dcdDesc...)
+		nestedESDS := append([]byte{0, 0, 0, 0, 0x03, byte(len(esBody))}, esBody...)
+
+		vp9Key := buildVP9KeyFrameWithSize(0, 0, 2, 0, 0, 478, 360, 478, 360)
+		vp9Inter := append([]byte(nil), vp9Key...)
+		vp9Inter[0] |= 1 << 2
+
+		path := buildMP4GeometryFileForTest(t, []mp4GeometryTrackSpec{
+			{id: 1, matrix: identityMP4Matrix(), tkhdW: 720 << 16, tkhdH: 480 << 16, sampleType: "mp4v", stsdW: 720, stsdH: 480, codecBox: "esds", codecData: esds},
+			{id: 2, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "vp09", stsdW: 640, stsdH: 480, sampleData: vp9Key},
+			{id: 3, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "mp4v", stsdW: 640, stsdH: 480, codecBox: "esds", codecData: []byte{0, 0, 0, 0}},
+			{id: 4, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 480 << 16, sampleType: "vp09", stsdW: 640, stsdH: 480, sampleData: vp9Inter},
+			{id: 5, matrix: identityMP4Matrix(), tkhdW: 640 << 16, tkhdH: 360 << 16, sampleType: "mp4v", stsdW: 640, stsdH: 360, codecBox: "esds", codecData: nestedESDS},
+		})
+		report, err := AnalyzeFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Streams) != 5 {
+			t.Fatalf("got %d streams, want 5", len(report.Streams))
+		}
+		if v := report.Streams[0].JSON; v["Width"] != "720" || v["Height"] != "480" || v["Sampled_Width"] != "640" || v["Sampled_Height"] != "360" || v["DisplayAspectRatio"] != "1.500" {
+			t.Fatalf("mp4v positive = %+v", v)
+		}
+		if v := report.Streams[1].JSON; v["Width"] != "640" || v["Height"] != "480" || v["Sampled_Width"] != "478" || v["Sampled_Height"] != "360" {
+			t.Fatalf("vp09 positive = %+v", v)
+		}
+		for idx, label := range map[int]string{2: "mp4v empty esds", 3: "vp09 interframe"} {
+			if v := report.Streams[idx].JSON; v["Sampled_Width"] != "" || v["Sampled_Height"] != "" {
+				t.Fatalf("%s synthesized Sampled %sx%s", label, v["Sampled_Width"], v["Sampled_Height"])
+			}
+		}
+		if v := report.Streams[4].JSON; v["Width"] != "640" || v["Height"] != "360" || v["Sampled_Width"] != "640" || v["Sampled_Height"] != "360" {
+			t.Fatalf("mp4v nested ES_ID=5 = %+v", v)
+		}
+		xmlOut := RenderXML([]Report{report})
+		for _, want := range []string{"<Sampled_Width>640</Sampled_Width>", "<Sampled_Height>360</Sampled_Height>", "<Sampled_Width>478</Sampled_Width>"} {
+			if !strings.Contains(xmlOut, want) {
+				t.Errorf("XML missing %s", want)
+			}
+		}
+	})
+
+	t.Run("AudioESDSPreservedWithNestedESID5", func(t *testing.T) {
+		asc := []byte{0x12, 0x10} // AAC-LC 44.1 kHz stereo
+		dsiDesc := append([]byte{0x05, byte(len(asc))}, asc...)
+		dcdBody := append([]byte{0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00}, dsiDesc...)
+		dcdDesc := append([]byte{0x04, byte(len(dcdBody))}, dcdBody...)
+		// ES_ID=5, flags=0x80 (streamDependenceFlag) with 2-byte dependsOn_ES_ID=0x0500.
+		esBody := append([]byte{0x00, 0x05, 0x80, 0x05, 0x00}, dcdDesc...)
+		for name, payload := range map[string][]byte{
+			"nested": append([]byte{0, 0, 0, 0, 0x03, byte(len(esBody))}, esBody...),
+			"bare":   append([]byte{0, 0, 0, 0}, dsiDesc...),
+		} {
+			var esdsBox bytes.Buffer
+			writeMP4Box(&esdsBox, "esds", payload)
+			entry := append(make([]byte, mp4AudioSampleEntryHeaderSize), esdsBox.Bytes()...)
+			profile, codecID, _, _ := parseESDSProfile(entry)
+			if profile != "LC" || codecID != "mp4a-40-2" {
+				t.Errorf("%s audio esds = (%q, %q), want (LC, mp4a-40-2)", name, profile, codecID)
+			}
+		}
+	})
+
+	t.Run("FragmentedMP4VP9TrackIsolation", func(t *testing.T) {
+		var movie, defaults bytes.Buffer
+		for id := uint32(1); id <= 2; id++ {
+			var track bytes.Buffer
+			header := make([]byte, 36)
+			binary.BigEndian.PutUint32(header[12:], id)
+			writeMP4Box(&track, "tkhd", header)
+			track.Write(buildTrackWithStsd("vide", "vp09"))
+			writeMP4Box(&movie, "trak", track.Bytes())
+			trex := make([]byte, 24)
+			binary.BigEndian.PutUint32(trex[4:], id)
+			binary.BigEndian.PutUint32(trex[8:], 1)
+			writeMP4Box(&defaults, "trex", trex)
+		}
+		writeMP4Box(&movie, "mvex", defaults.Bytes())
+
+		vp9Key := buildVP9KeyFrameWithSize(0, 0, 2, 0, 0, 1920, 1080, 1920, 1080)
+		vp9Inter := append([]byte(nil), vp9Key...)
+		vp9Inter[0] |= 1 << 2
+		fragment := func(dataOffset uint32) []byte {
+			var out bytes.Buffer
+			for i, size := range []int{len(vp9Inter), len(vp9Key)} {
+				var track bytes.Buffer
+				tfhd := binary.BigEndian.AppendUint32(nil, 0)
+				tfhd = binary.BigEndian.AppendUint32(tfhd, uint32(i+1))
+				writeMP4Box(&track, "tfhd", tfhd)
+				flags := uint32(0x200)
+				if i == 0 {
+					flags |= 1
+				}
+				run := binary.BigEndian.AppendUint32(nil, flags)
+				run = binary.BigEndian.AppendUint32(run, 1)
+				if i == 0 {
+					run = binary.BigEndian.AppendUint32(run, dataOffset)
+				}
+				run = binary.BigEndian.AppendUint32(run, uint32(size))
+				writeMP4Box(&track, "trun", run)
+				writeMP4Box(&out, "traf", track.Bytes())
+			}
+			return out.Bytes()
+		}
+		for _, dataBox := range []string{"mdat", "free"} {
+			var file bytes.Buffer
+			writeMP4Box(&file, "ftyp", []byte("isom"))
+			writeMP4Box(&file, "moov", movie.Bytes())
+			writeMP4Box(&file, "moof", fragment(uint32(len(fragment(0))+16)))
+			writeMP4Box(&file, dataBox, append(append([]byte(nil), vp9Inter...), vp9Key...))
+			path := filepath.Join(t.TempDir(), dataBox+".mp4")
+			if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := AnalyzeFile(path)
+			if err != nil || len(report.Streams) != 2 {
+				t.Fatalf("%s: analysis failed: %v", dataBox, err)
+			}
+			if v := report.Streams[0].JSON; v["Sampled_Width"] != "" || v["Sampled_Height"] != "" {
+				t.Errorf("%s track 1 (interframe) leaked Sampled %sx%s", dataBox, v["Sampled_Width"], v["Sampled_Height"])
+			}
+			wantW, wantH := "", ""
+			if dataBox == "mdat" {
+				wantW, wantH = "1920", "1080"
+			}
+			if v := report.Streams[1].JSON; v["Sampled_Width"] != wantW || v["Sampled_Height"] != wantH {
+				t.Errorf("%s track 2 Sampled = %sx%s, want %sx%s", dataBox, v["Sampled_Width"], v["Sampled_Height"], wantW, wantH)
+			}
+			if dataBox == "mdat" {
+				xmlOut := RenderXML([]Report{report})
+				if !strings.Contains(xmlOut, "<Sampled_Width>1920</Sampled_Width>") || !strings.Contains(xmlOut, "<Sampled_Height>1080</Sampled_Height>") {
+					t.Errorf("mdat XML missing fragmented VP9 Sampled dimensions")
+				}
+			}
 		}
 	})
 }

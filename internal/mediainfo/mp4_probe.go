@@ -185,6 +185,37 @@ func probeMP4AVC(reader io.ReaderAt, track MP4Track) mp4AVCProbe {
 	return result
 }
 
+// probeMP4VP9Dimensions extracts coded frame dimensions from the first valid
+// VP9 keyframe header in a bounded prefix of samples.
+func probeMP4VP9Dimensions(reader io.ReaderAt, track MP4Track) (uint64, uint64, bool) {
+	const limit = 8
+	samples := readMP4SampleHead(reader, track, limit)
+	probeBudget := mp4CodecProbeBytes
+	for _, sample := range samples {
+		probeBudget -= len(sample)
+		if info, ok := parseVP9FrameHeader(sample); ok && info.width > 0 && info.height > 0 {
+			return uint64(info.width), uint64(info.height), true
+		}
+	}
+	if reader == nil {
+		return 0, 0, false
+	}
+	for _, span := range track.fragmentSamples[:min(len(track.fragmentSamples), limit-len(samples))] {
+		if int64(span.size) > int64(probeBudget) {
+			break
+		}
+		sample := make([]byte, span.size)
+		if _, err := reader.ReadAt(sample, span.offset); err != nil {
+			break
+		}
+		probeBudget -= len(sample)
+		if info, ok := parseVP9FrameHeader(sample); ok && info.width > 0 && info.height > 0 {
+			return uint64(info.width), uint64(info.height), true
+		}
+	}
+	return 0, 0, false
+}
+
 // applyMP4HEVCProbe projects stream- and container-derived HEVC encoder, HDR,
 // and Dolby Vision metadata.
 func applyMP4HEVCProbe(builder *canonicalStreamBuilder, hdr hevcHDRInfo, track MP4Track) {
