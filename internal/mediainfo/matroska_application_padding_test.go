@@ -86,3 +86,61 @@ func TestMatroskaSegmentApplicationNTermination(t *testing.T) {
 		})
 	}
 }
+
+func TestMatroskaEmptyApplicationsPreserveTimecodeScale(t *testing.T) {
+	for _, tc := range []struct{ name, app string }{{"plain", ""}, {"NUL padded", "\x00unused"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := buildMatroskaElement(mkvIDTimecodeScale, encodeMatroskaUint(500_000))
+			payload = append(payload, buildMatroskaElement(mkvIDWritingApp, []byte(tc.app))...)
+			payload = append(payload, buildMatroskaElement(mkvIDMuxingApp, []byte(tc.app))...)
+			parsed, ok := parseMatroskaInfo(payload)
+			if !ok || parsed.TimecodeScale != 500_000 || len(parsed.Fields) != 0 {
+				t.Errorf("durationless Info = %+v, ok=%t; want valid scale and no empty fields", parsed, ok)
+			}
+			entry := buildMatroskaElement(mkvIDTrackNumber, []byte{1})
+			entry = append(entry, buildMatroskaElement(mkvIDTrackUID, []byte{1})...)
+			entry = append(entry, buildMatroskaElement(mkvIDTrackType, []byte{1})...)
+			entry = append(entry, buildMatroskaElement(mkvIDCodecID, []byte("V_VP8"))...)
+			entry = append(entry, buildMatroskaElement(mkvIDDefaultDuration, encodeMatroskaUint(20_000_000))...)
+			entry = append(entry, buildMatroskaVideoSettings(64, 64)...)
+			cluster := buildMatroskaElement(mkvIDTimecode, []byte{0})
+			for i := range 3 {
+				cluster = append(cluster, buildMatroskaElement(mkvIDSimpleBlock, []byte{0x81, 0, byte(i * 40), 0x80, 0x10, 0x00, 0x00})...)
+			}
+			segment := buildMatroskaElement(mkvIDInfo, payload)
+			segment = append(segment, buildMatroskaElement(mkvIDTracks, buildMatroskaElement(mkvIDTrackEntry, entry))...)
+			segment = append(segment, buildMatroskaElement(mkvIDCluster, cluster)...)
+			path := filepath.Join(t.TempDir(), "durationless-vp8.mkv")
+			if err := os.WriteFile(path, append(buildMatroskaElement(mkvIDEBML, nil), buildMatroskaElement(mkvIDSegment, segment)...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := AnalyzeFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			general := renderedJSONTrack(t, []Report{report}, StreamGeneral)
+			video := renderedJSONTrack(t, []Report{report}, StreamVideo)
+			if general["FrameCount"] != "3" || video["FrameCount"] != "3" || video["Duration"] != "0.060" {
+				t.Fatalf("durationless timing = general %v video %v", general, video)
+			}
+		})
+	}
+}
+
+func TestMatroskaDurationlessInfoRequiresValidScaleOrFields(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+	}{
+		{"empty Info", nil},
+		{"zero scale", buildMatroskaElement(mkvIDTimecodeScale, []byte{0})},
+		{"oversized scale", buildMatroskaElement(mkvIDTimecodeScale, make([]byte, 9))},
+		{"truncated scale", []byte{0x2a, 0xd7, 0xb1, 0x83, 0x01}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if parsed, ok := parseMatroskaInfo(tc.payload); ok {
+				t.Errorf("unexpected successful result: %+v", parsed)
+			}
+		})
+	}
+}
