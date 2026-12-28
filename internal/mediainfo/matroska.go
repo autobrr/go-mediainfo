@@ -1446,12 +1446,13 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 				fields = append(fields, Field{Name: "Unique ID", Value: formatSegmentUID(payload)})
 			}
 		case mkvIDWritingApp:
-			if len(payload) > 0 {
-				fields = append(fields, Field{Name: "Writing application", Value: string(payload)})
+			// EBML UTF-8 elements end at the first NUL, but pos advances over the full payload.
+			if value := trimNullString(payload); value != "" {
+				fields = append(fields, Field{Name: "Writing application", Value: value})
 			}
 		case mkvIDMuxingApp:
-			if len(payload) > 0 {
-				fields = append(fields, Field{Name: "Writing library", Value: string(payload)})
+			if value := trimNullString(payload); value != "" {
+				fields = append(fields, Field{Name: "Writing library", Value: value})
 			}
 		case mkvIDTitle:
 			if len(payload) > 0 {
