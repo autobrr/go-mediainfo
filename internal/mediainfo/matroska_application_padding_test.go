@@ -27,6 +27,11 @@ func TestMatroskaSegmentApplicationNTermination(t *testing.T) {
 			if !ok || findField(parsed.Fields, "Writing library") != tt.mux || findField(parsed.Fields, "Writing application") != tt.app || findField(parsed.Fields, "Title") != "title after applications" {
 				t.Errorf("Segment fields = %+v, want application values and following title intact", parsed.Fields)
 			}
+			for _, field := range parsed.Fields {
+				if (field.Name == "Writing application" && tt.app == "") || (field.Name == "Writing library" && tt.mux == "") {
+					t.Errorf("unexpected empty application field: %+v", field)
+				}
+			}
 			buildReport := func(suffix string) Report {
 				t.Helper()
 				segment := buildMatroskaElement(mkvIDInfo, segmentInfo(suffix))
