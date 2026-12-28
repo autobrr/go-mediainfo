@@ -449,6 +449,15 @@ func applyMatroskaTrackTags(info *MatroskaInfo) {
 		for name, value := range known {
 			if !streamHasCanonicalStructuredField(*stream, name) {
 				replaceCanonicalSeedFill(stream, fieldName(name), value, "", "")
+				if stream.Kind == StreamAudio && name == "Title" {
+					identity := reportFieldIdentity(reportTables23, stream.Kind, name, name)
+					if reportTextVisible(reportTables23, stream.Kind, identity) {
+						label := reportFieldLabel(reportTables23, identity, identity)
+						// Seed a display-only row; the structured Title already exists.
+						replaceCanonicalSeedText(stream, label, value)
+						insertCanonicalSeedTextBefore(stream, label, value, "Language", "Default")
+					}
+				}
 			}
 		}
 		mergeMatroskaDynamicCanonicalExtras(stream, dynamic)
