@@ -1013,7 +1013,7 @@ func TestParseMatroskaWildcardTrackUIDMixedFields(t *testing.T) {
 			}
 			text := RenderText([]Report{report})
 			raw := RenderTextWithOptions([]Report{report}, TextRenderOptions{Language: "raw"})
-			if strings.Count(text, padRight("Writing library", textLabelWidth)+": GlobalTool") != 2 || strings.Count(text, padRight("Comment", textLabelWidth)+": hello") != 2 || strings.Contains(text, "Global title") {
+			if strings.Count(text, padRight("Writing library", textLabelWidth)+": GlobalTool") != 2 || strings.Count(text, padRight("Comment", textLabelWidth)+": hello") != 2 || strings.Count(text, padRight("Title", textLabelWidth)+": Global title") != 2 {
 				t.Errorf("friendly text mismatch:\n%s", text)
 			}
 			if strings.Count(raw, padRawTextLabel("Title", 33)+": Global title") != 2 {
