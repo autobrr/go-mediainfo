@@ -1404,6 +1404,7 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 	timecodeScale := uint64(1000000)
 	var durationValue float64
 	var hasDuration bool
+	var hasTimecodeScale bool
 	durationPrec := 0
 	var fields []Field
 
@@ -1427,6 +1428,7 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 		case mkvIDTimecodeScale:
 			if value, ok := readUnsigned(payload); ok {
 				timecodeScale = value
+				hasTimecodeScale = value > 0 && uint64(len(payload)) == size
 			}
 		case mkvIDDuration:
 			if value, ok := readFloat(payload); ok {
@@ -1446,12 +1448,13 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 				fields = append(fields, Field{Name: "Unique ID", Value: formatSegmentUID(payload)})
 			}
 		case mkvIDWritingApp:
-			if len(payload) > 0 {
-				fields = append(fields, Field{Name: "Writing application", Value: string(payload)})
+			// EBML UTF-8 elements end at the first NUL, but pos advances over the full payload.
+			if value := trimNullString(payload); value != "" {
+				fields = append(fields, Field{Name: "Writing application", Value: value})
 			}
 		case mkvIDMuxingApp:
-			if len(payload) > 0 {
-				fields = append(fields, Field{Name: "Writing library", Value: string(payload)})
+			if value := trimNullString(payload); value != "" {
+				fields = append(fields, Field{Name: "Writing library", Value: value})
 			}
 		case mkvIDTitle:
 			if len(payload) > 0 {
@@ -1470,7 +1473,7 @@ func parseMatroskaInfo(buf []byte) (matroskaSegmentInfo, bool) {
 	}
 
 	if !hasDuration {
-		return matroskaSegmentInfo{TimecodeScale: timecodeScale, DurationPrec: 3, Fields: fields}, len(fields) != 0
+		return matroskaSegmentInfo{TimecodeScale: timecodeScale, DurationPrec: 3, Fields: fields}, hasTimecodeScale || len(fields) != 0
 	}
 	seconds := durationValue * float64(timecodeScale) / 1e9
 	if seconds <= 0 {
