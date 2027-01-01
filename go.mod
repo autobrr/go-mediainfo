@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/blang/semver v3.5.1+incompatible
-	github.com/creativeprojects/go-selfupdate v1.7.1
+	github.com/creativeprojects/go-selfupdate v1.7.2
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/text v0.38.0
+	golang.org/x/text v0.45.0
 )
 
 require (
